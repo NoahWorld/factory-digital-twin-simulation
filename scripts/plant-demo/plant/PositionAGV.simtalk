@@ -1,0 +1,24 @@
+-- One tour runs for 30 seconds. AGVDeparture may already contain the NEXT
+-- departure if new boards arrived on the way. The vehicle waits at the left dock
+-- when there is no further work. Route knots are milliseconds and millimetres.
+if AGV.yDim < 2
+    return
+end
+var elapsed: real := 事件控制器.SimTime - AGVDeparture
+if elapsed < 0
+    elapsed += 30
+end
+var ms: real := min(30000, max(0, elapsed * 1000))
+var i: integer := 2
+while i < AGV.yDim and str_to_num(AGV[1,i]) < ms
+    i += 1
+end
+var a: real := str_to_num(AGV[1,i-1])
+var b: real := str_to_num(AGV[1,i])
+var x0: real := str_to_num(AGV[2,i-1])
+var x1: real := str_to_num(AGV[2,i])
+var x: real := (x0 + (ms-a) / (b-a) * (x1-x0)) / 1000
+var coords := AGV._3D.Position
+if abs(coords[1]-x) > 0.00001
+    AGV._3D.Position := [x, coords[2], coords[3]]
+end

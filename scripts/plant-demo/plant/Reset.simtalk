@@ -1,0 +1,10 @@
+Events.delete
+GoodPCB := 0
+LoadedPCB := 0
+AGVDeparture := 0
+PositionAGV
+InProcess := 0
+RowsText := ""
+aoi.Pause := false
+FlowCard.Text := "AOI   ·   待机"
+StatusCard.Text := "SMT  01    |    标准班次  8 h    ·    等待启动"

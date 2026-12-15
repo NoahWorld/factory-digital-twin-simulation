@@ -1,0 +1,12 @@
+-- Schedule on the event list even if the simulation has not started yet.
+-- A plain wait in the COM caller does not survive returning to that caller.
+param target: integer
+if target > 0
+    &LiveSeek.executeIn(target - 事件控制器.SimTime, 0)
+    return
+end
+-- Complete same-second transfers, AOI transitions and clock sampling before stopping.
+wait 0
+wait 0
+wait 0
+事件控制器.stop

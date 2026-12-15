@@ -1,0 +1,26 @@
+-- A downstream arrival releases the preceding station.
+var stamp: integer := round(事件控制器.SimTime)
+var stepNo: integer := ?.StationNo
+if stepNo = 1
+    LoadedPCB += 1
+    -- Merge requests received during a trip into one following departure.
+    if LoadedPCB = 1
+        AGVDeparture := stamp
+        &DriveAGV.executeIn(0)
+    elseif stamp > AGVDeparture
+        AGVDeparture := max(stamp, AGVDeparture + 30)
+    end
+    @.BoardNo := LoadedPCB
+    InProcess += 1
+end
+var rowNo: integer := (@.BoardNo - 1) * 8 + stepNo
+Events[1,rowNo] := to_str(@.BoardNo)
+Events[2,rowNo] := ?.Name
+Events[3,rowNo] := to_str(stamp)
+if stepNo > 1
+    Events[5,rowNo - 1] := to_str(stamp)
+end
+if stepNo = 5
+    -- Minimum residence can end even when the FIFO head is blocked.
+    &BufferReady.executeIn(4, rowNo)
+end

@@ -1,0 +1,9 @@
+-- Preserve empty timestamps for unfinished work at the end of the shift.
+param firstRow, lastRow: integer
+var packet: string := ""
+for var r := firstRow to min(lastRow, Events.yDim)
+    if Events[1,r] /= ""
+        packet := packet + to_str(Events[1,r], ",", Events[2,r], ",", Events[3,r], ",", Events[4,r], ",", Events[5,r], ";")
+    end
+next
+RowsText := packet

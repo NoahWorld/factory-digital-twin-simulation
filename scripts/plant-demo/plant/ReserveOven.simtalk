@@ -1,0 +1,17 @@
+-- Reserve an inspection slot before moving the head of the FIFO into the oven.
+var nowSec: integer := round(事件控制器.SimTime)
+var enterAt: integer := max(nowSec, OvenGate, NextAOI - 90)
+var exitAt: integer := enterAt + 90
+if exitAt >= 1800 and exitAt < 1800 + StopSeconds
+    exitAt := 1800 + StopSeconds
+    enterAt := exitAt - 90
+end
+OvenGate := enterAt + 18
+NextAOI := exitAt + AOICycle
+if exitAt < 1800 and NextAOI > 1800
+    NextAOI += StopSeconds
+end
+if enterAt > nowSec
+    wait (enterAt - nowSec)
+end
+@.move

@@ -1,0 +1,3 @@
+param rowNo: integer
+var stamp: integer := round(事件控制器.SimTime)
+Events[4,rowNo] := to_str(stamp)

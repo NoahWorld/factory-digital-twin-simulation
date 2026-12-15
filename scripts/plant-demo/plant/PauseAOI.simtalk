@@ -1,0 +1,8 @@
+-- Preserve the remaining service time on the AOI machine.
+-- First let service due exactly at t = 1800 complete.
+wait 0
+aoi.Pause := true
+FlowCard.Text := "AOI   ·   计划停检"
+wait StopSeconds
+aoi.Pause := false
+FlowCard.Text := "AOI   ·   已恢复"

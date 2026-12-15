@@ -1,0 +1,3 @@
+-- Rehearsal-only readback from the four native displays in the same sample.
+var shownMs: integer := round(Elapsed.getValue * 1000)
+BuilderCode := BuilderCode + to_str("|", shownMs, "|", Meter0.getValue, "|", Meter1.getValue, "|", Meter2.getValue)

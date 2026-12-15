@@ -1,0 +1,5 @@
+-- Only boards admitted to the drain count as completed.
+var stamp: integer := round(事件控制器.SimTime)
+Events[5,@.BoardNo * 8] := to_str(stamp)
+GoodPCB += 1
+InProcess -= 1

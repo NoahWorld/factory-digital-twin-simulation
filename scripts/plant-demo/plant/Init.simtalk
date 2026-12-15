@@ -1,0 +1,43 @@
+-- Latch the four settings for the entire shift.
+var feed: integer := str_to_num(Recipe[2,1])
+var inspect: integer := str_to_num(Recipe[2,2])
+var slots: integer := str_to_num(Recipe[2,3])
+var downMin: integer := str_to_num(Recipe[2,4])
+-- Avoid implicit real-to-integer truncation, including an empty stop field becoming zero.
+for var ix := 1 to 4
+    var parsed: integer := str_to_num(Recipe[2,ix])
+    if to_str(parsed) /= Recipe[2,ix]
+        StatusCard.Text := "请输入整数，复位后重试"
+        事件控制器.stop
+        return
+    end
+next
+if feed < 12 or feed > 45 or inspect < 14 or inspect > 40 or slots < 1 or slots > 8 or downMin < 0 or downMin > 30
+    StatusCard.Text := "参数越界，请复位后修改 Recipe"
+    事件控制器.stop
+    return
+end
+Events.delete
+LoadedPCB := 0
+AGVDeparture := 0
+GoodPCB := 0
+InProcess := 0
+OvenGate := 0
+NextAOI := 0
+AOICycle := inspect
+StopSeconds := downMin * 60
+placer.ProcTime := feed
+aoi.ProcTime := inspect
+buffer.Capacity := slots
+aoi.Pause := false
+StatusCard.Text := to_str("批次 ", BatchKey, "    |    贴片 ", feed, "s    AOI ", inspect, "s    缓存 ", slots, "    停检 ", downMin, "min")
+FlowCard.Text := "AOI   ·   运行"
+if StopSeconds > 0
+    &PauseAOI.executeIn(1800)
+end
+-- Dispatch the stop after material transfers already due at the inclusive boundary.
+wait 28800
+wait 0
+wait 0
+PositionAGV
+事件控制器.stop

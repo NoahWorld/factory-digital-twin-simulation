@@ -1,0 +1,8 @@
+-- One Plant callback samples the clock, counters and all unfinished boards.
+-- ReadBlock for already drained PCBs runs separately because those rows are immutable.
+var ms: integer := floor(事件控制器.SimTime * 1000)
+var flags: string := to_str(loader.NumMU, "|", printer.NumMU, "|", spi.NumMU, "|", placer.NumMU, "|", buffer.NumMU, "|", reflow.NumMU, "|", aoi.NumMU, "|", unloader.NumMU)
+var recipeText: string := to_str(Recipe[2,1], "|", Recipe[2,2], "|", Recipe[2,3], "|", Recipe[2,4])
+var stats: string := to_str(BatchKey, "|", ms, "|", LoadedPCB, "|", InProcess, "|", GoodPCB, "|", FinishedGoods.statNumIn, "|", aoi.Pause, "|", flags, "|", recipeText)
+ReadBlock(GoodPCB * 8 + 1, Events.yDim)
+BuilderCode := stats

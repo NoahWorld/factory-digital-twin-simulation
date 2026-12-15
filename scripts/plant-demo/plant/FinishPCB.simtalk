@@ -1,0 +1,5 @@
+-- Front exit control runs once at processing completion, before release.
+var stamp: integer := round(事件控制器.SimTime)
+var rowNo: integer := (@.BoardNo - 1) * 8 + ?.StationNo
+Events[4,rowNo] := to_str(stamp)
+@.move
