@@ -1,5 +1,7 @@
 # SMT 产线仿真服务
 
+要在平台中导入用户自己的 SPP 工程，请使用 [SPP 解析节点](scripts/spp/README.md)。下文介绍原有的八工位实时演示。
+
 把 Plant Simulation 中的八工位 SMT 产线接到 [数字孪生平台的 integrated_Plant 分支](https://github.com/NoahWorld/factory-digital-twin-platform/tree/integrated_Plant)。网页可以调节贴片和 AOI 节拍、缓存容量、计划停检时长，查看在制板件、AGV 运动和完工数，并导出班次报告。
 
 ## 运行方式
