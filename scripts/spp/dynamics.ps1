@@ -27,7 +27,7 @@ function Get-DynamicSites($scope) {
    $xyz = Inspect-Value "$ref._3D.Position"
    $pose = $xyz -match '^\[\s*[-+0-9.eE]+,\s*[-+0-9.eE]+,\s*[-+0-9.eE]+\s*\]$'
    if (!$mode -and !$pose) { continue }
-   if (++$count -gt 600) { $warnings.Add("$($scope.id) 仅采集前 600 个可观察对象的动态数据。"); return }
+   if (++$count -gt 1200) { $warnings.Add("$($scope.id) 仅采集前 1200 个可观察对象的动态数据。"); return }
    $site = @{frameId=$frame.id; objectId=$id}
    if ($mode -eq 1) { $site.kind = $node.t.ToLowerInvariant() }
    if ($mode -eq 3) { $site.kind = 'chart' }
@@ -41,7 +41,7 @@ function Start-Dynamics($scope) {
  $sites = @(Get-DynamicSites $scope)
  if (!$sites.Count) { return }
  $duration = [int]$request.seconds
- $step = [int][Math]::Max([Math]::Ceiling($duration / 7200.0), [Math]::Ceiling($duration * $sites.Count / 500000.0))
+ $step = Get-PlantSamplingStep $duration $sites.Count -Dynamics
  $chartStep = $step * [int][Math]::Ceiling($duration / (120.0 * $step))
  $f = $scope.ref
  $prefix = 'Twin' + [Guid]::NewGuid().ToString('N').Substring(0,12)

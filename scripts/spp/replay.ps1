@@ -1,5 +1,19 @@
 ﻿# Optional recorder for a single disposable Plant instance. The only SimTalk
 # substitutions are generated identifiers and validated integer constants.
+function Get-PlantSamplingStep([int]$duration,[int]$sites,[switch]$Dynamics) {
+ if ($sites -gt 600) {
+  # Fast lines may replace every MU on every sample. Budget whole sweeps
+  # of all sites, not fractional sweeps. Multi-MU buffers and additional
+  # controllers still share the final hard caps in the worker.
+  $budget = if ($Dynamics) { 120000.0 } else { 50000.0 }
+  return [int][Math]::Ceiling($duration / [Math]::Floor($budget / $sites))
+ }
+ if ($Dynamics) {
+  return [int][Math]::Max([Math]::Ceiling($duration / 7200.0), [Math]::Ceiling($duration * $sites / 500000.0))
+ }
+ return [int][Math]::Max([Math]::Ceiling($duration / 30000.0), [Math]::Ceiling($duration * $sites / 2000000.0))
+}
+
 function Start-MaterialReplay($scope) {
  $sites = [Collections.Generic.List[object]]::new()
  $types = $stationTypes + @('Buffer','PlaceBuffer','Store','Source','Drain','Track','TwoLaneTrack','Line','Conveyor','Sorter','Turntable','AngularConverter')
@@ -17,7 +31,7 @@ function Start-MaterialReplay($scope) {
  if (!$sites.Count -or !$sampleBudget.bytes) { throw 'REPLAY_UNAVAILABLE' }
  $duration = [int]$request.seconds
  # Aim for 1 s samples. Bound work on very large or long scenarios.
- $step = [int][Math]::Max([Math]::Ceiling($duration / 30000.0), [Math]::Ceiling($duration * $sites.Count / 2000000.0))
+ $step = Get-PlantSamplingStep $duration $sites.Count
  $f = $scope.ref
  $prefix = 'Twin' + [Guid]::NewGuid().ToString('N').Substring(0,12)
  $tick = $prefix+'Tick'; $src = $prefix+'Src'; $data = $prefix+'Data'; $refs = $prefix+'Refs'

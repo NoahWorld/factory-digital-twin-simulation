@@ -93,7 +93,15 @@ export function collectDynamics(result,request) {
       const data=parseSignals(signals,scope.seconds,getScale);
       const all=data.channels.length;
       if(!all)continue;
-      data.channels=data.channels.slice(0,Math.min(channelsLeft,Math.floor(pointsLeft/2)));
+      const capacity=Math.min(channelsLeft,Math.floor(pointsLeft/2));
+      if(all>capacity) {
+        // A station can contribute five series. Avoid filling the whole budget
+        // with initial 3D poses before later devices get their state and count.
+        const priority=c=>['position','rotation','visible'].includes(c.kind)
+          ? (c.points.length>1?1:2) : 0;
+        data.channels.sort((a,b)=>priority(a)-priority(b));
+        data.channels.length=capacity;
+      }
       let total=data.channels.reduce((n,c)=>n+c.points.length,0);
       if(total>pointsLeft||all!==data.channels.length)
         result.warnings.push(scope.frameId+' 动态数据量较大，已按上限精简采样。');

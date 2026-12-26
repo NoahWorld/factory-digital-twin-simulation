@@ -75,3 +75,28 @@ test('each dynamic series stays bounded without losing either end of the shift',
     assert.deepEqual(channel.points.at(-1),[60000,60000]);
   }
 });
+
+test('1,200 sites keep all working states and counters ahead of redundant 3D poses',()=>{
+  const sites=Array.from({length:1200},(_,i)=>({frameId:'f1',objectId:'n'+(i+1)}));
+  const initial=sites.map((_,i)=>{
+    const n=i+1;
+    return `;${n},2,idle;${n},3,0;${n},4,[0,0,0];${n},5,[90,0,0,1];${n},6,true`;
+  }).join('');
+  const rows=['0'+initial];
+  for(let t=1;t<=100;t++)rows.push(t+sites.map((_,i)=>`;${i+1},3,${t}`).join(''));
+  rows.push('100;1200,2,working;1200,4,[3,2,1]');
+  const scope={frameId:'f1',seconds:100,outputs:[],signals:{sites,step:1,rows}};
+  const result=attachReplay({scopes:[scope],warnings:[]},false,{...request,acceptsDynamics:true});
+  const channels=scope.dynamics.channels;
+  assert.equal(result.warnings.length,1);
+  assert.equal(channels.length,3000);
+  assert.ok(channels.reduce((n,c)=>n+c.points.length,0)<=100000);
+  for(const kind of ['state','count']) {
+    const ids=new Set(channels.filter(c=>c.kind===kind).map(c=>c.objectId));
+    assert.equal(ids.size,1200);
+  }
+  const last=kind=>channels.find(c=>c.objectId==='n1200'&&c.kind===kind).points.at(-1);
+  assert.deepEqual(last('state'),[100,'working']);
+  assert.deepEqual(last('count'),[100,100]);
+  assert.deepEqual(last('position'),[100,[3,2,1]]);
+});
