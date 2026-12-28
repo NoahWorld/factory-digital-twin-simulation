@@ -179,31 +179,43 @@ function Invoke-Controller($scope) {
   catch { $warnings.Add("$($scope.id) 无法启动设备动态采样，保留其他试算数据。") }
  }
  $cursor = $null
- if (!$empty -and $enableLive) {
-  try { $cursor = Start-LiveFeed $eventRef }
-  catch {
-   $null = $plant.SetValue("$eventRef.RealTime",$false)
-   $warnings.Add("$($scope.id) 无法启用实时仿真，已改用快速计算。")
-  }
- }
- if ($cursor) { $null = $plant.StartSimulation($path) }
- else { $null = $plant.StartSimulation($path,$true) }
+ if ($enableLive) {
+  $cursor = @{first=$true; data=0; motion=0; signals=0; next=0}
+  $dir = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($RequestFile))
+  $cancelFile = Join-Path $dir 'stop.live'
+  $clockFile = Join-Path $dir 'clock.live'
+  $clock = $null
+  $progressAt = $started.Elapsed.TotalSeconds
+  $lastTime = -1
+ } else { $null = $plant.StartSimulation($path,$true) }
  do {
-  Start-Sleep -Milliseconds 50
-  if ($started.Elapsed.TotalSeconds -gt 220) {
+  if ($enableLive -and [IO.File]::Exists($cancelFile)) {
+   $null = $plant.StopSimulation()
+   throw 'CANCELLED'
+  }
+  if ($started.Elapsed.TotalSeconds -gt $deadlineSeconds) {
    try { $null=$plant.StopSimulation() } catch {}
    throw 'TIMEOUT'
   }
-  $running = $plant.IsSimulationRunning()
   if ($plant.HasSimulationError()) { throw 'SIMULATION_ERROR' }
-  if ($running -and $cursor -and $started.Elapsed.TotalMilliseconds -ge $cursor.next) {
-   $cursor.next = $started.Elapsed.TotalMilliseconds+320
-   try { Send-LiveDelta $cursor $scope $eventRef $recorder $observer }
-   catch {
-    $warnings.Add("$($scope.id) 实时数据传输中断，继续计算最终结果。")
-    $cursor = $null
-   }
+  if (!$enableLive) { Start-Sleep -Milliseconds 50; $running=$plant.IsSimulationRunning(); continue }
+  if ($clock -and !$clock.paused -and !$plant.IsSimulationRunning()) { break }
+  $command = Read-Clock $clockFile
+  if (!$clock -or $clock.revision -lt $command.revision) {
+   Set-LiveClock $eventRef $path $clock $command
+   $clock = $command
+   $cursor.next = 0
   }
+  $running = $true
+  if ($started.Elapsed.TotalMilliseconds -ge $cursor.next) {
+   $cursor.next = $started.Elapsed.TotalMilliseconds + $(if ($clock.paused) {30000} else {220})
+   $now = Get-PlantValue "$eventRef.SimTime"
+   if ($clock.paused -or $now -gt $lastTime) { $progressAt = $started.Elapsed.TotalSeconds }
+   if ($started.Elapsed.TotalSeconds - $progressAt -gt 220) { throw 'TIMEOUT' }
+   $lastTime = $now
+   Send-LiveDelta $cursor $scope $eventRef $recorder $observer
+  }
+  Start-Sleep -Milliseconds 50
  } while ($running)
  $time = Get-PlantValue "$eventRef.SimTime"
  if ($inputs.Count -and (Test-PlantNumber $time) -and $time -eq 0) { throw 'RECIPE_STOPPED' }
@@ -253,7 +265,7 @@ if ($enableDynamics -or ($request.acceptsReplay -is [bool] -and $request.accepts
 }
 if ($enableDynamics) { . (Join-Path $PSScriptRoot 'dynamics.ps1') }
 $enableLive = $request.live -is [bool] -and $request.live
-if ($enableLive) { . (Join-Path $PSScriptRoot 'live.ps1') }
+if ($enableLive) { $deadlineSeconds = 259200; . (Join-Path $PSScriptRoot 'live.ps1') }
 Invoke-PlantTask {
  $byId = @{}
  $manifest = @{}

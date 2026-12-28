@@ -1,13 +1,30 @@
 ﻿# Live telemetry uses the same observer tables as the final result. Only
 # newly appended rows cross the private child process pipe.
-function Start-LiveFeed($eventRef) {
- # Reserve most of the worker's deadline for loading and actual model work.
- $wall = [Math]::Min(75.0 / $controllers.Count, [Math]::Min(60.0, [Math]::Max(6.0, $request.seconds / 120.0)))
- $scale = [Math]::Max(1.0, [Math]::Ceiling($request.seconds / $wall))
- $null = $plant.SetValue("$eventRef.RealTimeScale",[double]$scale)
- $null = $plant.SetValue("$eventRef.RealTime",$true)
- if (!(Get-PlantValue "$eventRef.RealTime") -or (Get-PlantValue "$eventRef.RealTimeScale") -ne $scale) { throw 'LIVE_UNAVAILABLE' }
- return @{first=$true; data=0; motion=0; signals=0; next=0}
+function Read-Clock($file) {
+ if (![IO.File]::Exists($file)) {
+  if ($request.managedClock) { throw 'LIVE_UNAVAILABLE' }
+  return @{speed=1;paused=$false;revision=0}
+ }
+ # A lost worker must not leave a paused COM instance occupying the license.
+ if (([DateTime]::UtcNow-[IO.File]::GetLastWriteTimeUtc($file)).TotalSeconds -gt 110) { throw 'TIMEOUT' }
+ $command = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+ if ($command.speed -notin @(0.5,1,2,4,8,16,60,240) -or $command.paused -isnot [bool] -or
+     $command.revision -isnot [int] -and $command.revision -isnot [long]) { throw 'LIVE_UNAVAILABLE' }
+ return $command
+}
+
+function Set-LiveClock($eventRef,$path,$previous,$command) {
+ if ($command.paused -and $previous -and !$previous.paused) {
+  $null = $plant.StopSimulation()
+  if ($plant.IsSimulationRunning()) { throw 'LIVE_UNAVAILABLE' }
+ }
+ $null = $plant.SetValue("$eventRef.RealTimeScale",[double]$command.speed)
+ if (!$previous) { $null = $plant.SetValue("$eventRef.RealTime",$true) }
+ if (!(Get-PlantValue "$eventRef.RealTime") -or (Get-PlantValue "$eventRef.RealTimeScale") -ne $command.speed) { throw 'LIVE_UNAVAILABLE' }
+ if (!$command.paused -and (!$previous -or $previous.paused)) {
+  $null = $plant.StartSimulation($path)
+ }
+ [Console]::Out.WriteLine("SPP-CLOCK $($command.revision)")
 }
 
 function Read-LiveSlice([string]$table,[int]$seen,[int]$count) {

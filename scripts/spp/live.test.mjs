@@ -37,14 +37,15 @@ test('live feed emits only bounded anonymous snapshots and preserves changes dur
   await feed.flush();
   push(feed,delta(7.02,'7;1,4,[0.010,0,0];3,1,V2'));
   await feed.flush();
-  assert.deepEqual(sent.map(f=>f.sequence),[1,2]);
+  assert.deepEqual(sent.map(f=>f.sequence),[1,2,3]);
+  assert.equal(sent[1].scope.seconds,3.75);
   assert.ok(!JSON.stringify(sent).includes('private'));
-  const scope=sent[1].scope;
+  const scope=sent[2].scope;
   assert.deepEqual(scope.outputs,[{frameId:'f1',objectId:'n2',count:2}]);
-  assert.deepEqual(scope.replay.tracks,[{id:2,points:[[3,7.02,'f1','n1']]}]);
-  assert.deepEqual(scope.dynamics.channels.find(c=>c.kind==='position').points,[[0,[2,0,0]],[7,[10,0,0]]]);
+  assert.deepEqual(scope.replay.tracks,[{id:1,points:[[0,3,'f1','n1']]},{id:2,points:[[3,7.02,'f1','n1']]}]);
+  assert.deepEqual(scope.dynamics.channels.find(c=>c.kind==='position').points,[[0,[2,0,0]],[1,[3,0,0]],[3,[5,0,0]],[7,[10,0,0]]]);
   assert.deepEqual(scope.dynamics.channels.find(c=>c.kind==='display').points,[[0,0],[7,2]]);
-  assert.ok(Buffer.byteLength(JSON.stringify(sent[1]))<1024*1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(sent[2]))<1024*1024);
 });
 
 test('malformed private deltas stop optional snapshots without inventing intervening data',async()=>{
@@ -64,7 +65,7 @@ test('fast simulation has no live callback and a failed live post does not block
     const calls=[];
     const api={
       async source(_job,dir){const file=join(dir,'source.spp');await writeFile(file,'test');return file;},
-      async send(_job,action){calls.push(action);if(action==='live')throw new Error('offline');}
+      async send(_job,action){calls.push(action);if(action==='heartbeat')return {revision:0,speed:1,paused:false};if(action==='live')throw new Error('offline');}
     };
     const job={...run,live};
     assert.equal(simulationRequest(job).live,live===true?true:undefined);
@@ -135,7 +136,7 @@ test('an expired live lease aborts the worker and prevents a stale complete or f
   const calls=[];
   const api={
     async source(_job,dir){return join(dir,'source.spp');},
-    async send(_job,action){calls.push(action);if(action==='live')throw Object.assign(new Error('lease'),{status:409});}
+    async send(_job,action){calls.push(action);if(action==='heartbeat')return {revision:0,speed:1,paused:false};if(action==='live')throw Object.assign(new Error('lease'),{status:409});}
   };
   await assert.rejects(runJob({},api,run,assert.fail,assert.fail,async(_cfg,_dir,_file,signal,_request,publish)=>{
     await publish({sequence:1,scope:{frameId:'f1',seconds:1,outputs:[]}});

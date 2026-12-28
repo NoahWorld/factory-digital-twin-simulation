@@ -5,7 +5,7 @@ import { attachMovers } from './mover.mjs';
 import { collectDynamics } from './dynamics.mjs';
 import { liveFeed } from './live.mjs';
 import { createInterface } from 'node:readline';
-import { createWriteStream, openAsBlob } from 'node:fs';
+import { createWriteStream, openAsBlob, renameSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, writeFile, realpath, rm, stat, lstat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,7 @@ const failures = {
   RECIPE_SHARED: '同一配方项关联了多个设备参数。请将关联参数一起修改为相同数值，或在 Plant 核对配方。',
   RECIPE_STOPPED: '同步配方后，模型在仿真时间 0 秒停止。请检查工艺配方的取值范围和初始化条件。',
   PARAMETER_OVERRIDDEN: '参数回读与提交值不一致。请检查模型配方、初始化或运行脚本是否改写参数。本次未采纳试算结果。',
+  LIVE_UNAVAILABLE: 'Plant 无法启动或维持实时控制，请检查事件控制器和节点版本。',
   SIMULATION_ERROR: 'Plant 试算失败，请检查模型逻辑、相关依赖及事件控制器。',
   INCOMPLETE: 'Plant 未完成指定时长的试算，请检查停止条件和模型内部错误。',
   MODEL_LOAD: 'Plant 无法打开文件，请核对文件版本、完整性及工程依赖。',
@@ -106,6 +107,7 @@ export function client(cfg) {
     },
     async send(job,action,body,signal,file) {
       const r=await call('/'+job.id+'/'+action,{job,method:file?'PUT':'POST',body,signal,file});
+      if(action==='heartbeat'&&body.applied!==undefined)return r.json();
       await r.body?.cancel();
     }
   };
@@ -124,14 +126,23 @@ function childEnvironment(dir) {
 
 function subprocess(exe,args,dir,signal,kind,ms,onLine){
   return new Promise((resolveTask,reject)=>{
+    signal.throwIfAborted();
     const child=spawn(exe,args,{cwd:dir,env:childEnvironment(dir),stdio:['ignore',onLine?'pipe':'ignore','pipe'],
-      windowsHide:true,timeout:ms,signal});
+      windowsHide:true,timeout:ms,signal:onLine ? undefined : signal});
+    // A live COM host must run its finally block to close just its own Plant instance.
+    function stopLive(){
+      try { writeFileSync(join(dir,'stop.live'),'',{flag:'wx'}); }
+      catch(error){ if(error.code!=='EEXIST')child.kill(); }
+    }
+    if(onLine)signal.addEventListener('abort',stopLive,{once:true});
     if(onLine)createInterface({input:child.stdout,crlfDelay:Infinity}).on('line',onLine);
     let info='';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data',chunk=>{info=(info+chunk).slice(-1024)});
     child.once('error',()=>reject(new TaskError(kind)));
     child.once('close',(code,killed)=>{
+      signal.removeEventListener('abort',stopLive);
+      if(signal.aborted)return reject(signal.reason);
       if(code===0)return resolveTask();
       const key=info.match(/SPP:([A-Z_]+)/)?.[1];
       reject(new TaskError(killed?'TIMEOUT':Object.hasOwn(failures,key)?key:kind));
@@ -389,16 +400,19 @@ export function attachReplay(result,enabled,request={}) {
   return result;
 }
 
-export async function simulate(cfg,dir,source,signal,request,sendLive) {
+export async function simulate(cfg,dir,source,signal,request,sendLive,acknowledge) {
   const feed=request.live===true&&sendLive ? liveFeed(request,attachReplay,sendLive) : null;
   const requestFile=join(dir,'request.json'),output=join(dir,'result.json');
-  const json=JSON.stringify(request);
+  const json=JSON.stringify(acknowledge&&request.live ? {...request,managedClock:true} : request);
   if(Buffer.byteLength(json)>limit.manifest+1024*1024)throw new TaskError('LIMIT');
   await writeFile(requestFile,json,{encoding:'utf8',flag:'wx',mode:0o600});
   const exe=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
   await subprocess(exe,['-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',join(root,'simulate.ps1'),
     '-Source',source,'-RequestFile',requestFile,'-OutputFile',output,'-ProgId',cfg.progId],
-    dir,signal,'SIMULATION_ERROR',255000,feed?.line);
+    dir,signal,'SIMULATION_ERROR',request.live ? 259235000 : 255000,feed ? line=>{
+      if(/^SPP-CLOCK [0-9]+$/.test(line))acknowledge?.(Number(line.slice(10)));
+      else feed.line(line);
+    } : undefined);
   await feed?.flush();
   if((await stat(output)).size>limit.manifest)throw new TaskError('LIMIT');
   const result=JSON.parse((await readFile(output,'utf8')).replace(/^\uFEFF/,''));
@@ -431,15 +445,32 @@ export async function runJob(cfg,api,job,reader=inspect,converter=convert,runner
   const controller=new AbortController();
   const {signal}=controller;
   let stage=job.kind==='run'?'simulating':'reading', pending=null;
+  const live=job.kind==='run'&&job.live===true;
+  let applied=-1,revision=-1,written=0,renewed=Date.now();
+  function publishClock(clock) {
+    if(!clock||!Number.isSafeInteger(clock.revision)||clock.revision<0||
+       ![0.5,1,2,4,8,16,60,240].includes(clock.speed)||typeof clock.paused!=='boolean')
+      throw new TaskError('LIVE_UNAVAILABLE');
+    if(clock.revision<revision||clock.revision===revision&&Date.now()-written<10000)return;
+    const temp=join(dir,'clock.tmp');
+    writeFileSync(temp,JSON.stringify({revision:clock.revision,speed:clock.speed,paused:clock.paused}),{mode:0o600});
+    renameSync(temp,join(dir,'clock.live'));
+    written=Date.now();
+    revision=clock.revision;
+  }
   async function heartbeat(next) {
     if(pending)await pending;
     if(next)stage=next;
-    pending=api.send(job,'heartbeat',{stage},signal);
-    try { await pending; } finally { pending=null; }
+    pending=api.send(job,'heartbeat',live?{stage,applied}:{stage},signal);
+    try {
+      const reply=await pending;
+      if(live&&!signal.aborted)publishClock(reply);
+      renewed=Date.now();
+    } finally { pending=null; }
   }
   const timer=setInterval(()=>{
-    if(!pending)heartbeat().catch(e=>{ if(e.status===409||e.status===403)controller.abort(); });
-  },20000);
+    if(!pending)heartbeat().catch(e=>{ if(e.status===409||e.status===403||live&&Date.now()-renewed>90000)controller.abort(); });
+  },live ? 300 : 20000);
   try {
     if(!Number.isSafeInteger(job.bytes)||job.bytes<8||job.bytes>limit.source)throw new TaskError('INVALID_SOURCE');
     if(job.kind!=null&&job.kind!=='import'&&job.kind!=='run')throw new TaskError('INVALID_REQUEST');
@@ -454,7 +485,7 @@ export async function runJob(cfg,api,job,reader=inspect,converter=convert,runner
           if(error.status===409||error.status===403)controller.abort();
         }
       } : undefined;
-      const result=await runner(cfg,dir,source,signal,request,sendLive);
+      const result=await runner(cfg,dir,source,signal,request,sendLive,n=>{if(n<=revision)applied=Math.max(applied,n);});
       signal.throwIfAborted();
       attachReplay(result,request.acceptsReplay,request);
       await api.send(job,'complete',{result},signal);
@@ -521,6 +552,10 @@ async function main(){
       if(job)await runJob(cfg,api,job);
       else if(!once)await delay(2500);
     }catch(e){
+      if(e.name==='AbortError' && !once){
+        console.log('任务已停止或租约已失效');
+        continue;
+      }
       if(!offline||once)console.error(failures[e.code]||failures.NETWORK,e.status?'HTTP '+e.status:'');
       offline=true;
       if(once){process.exitCode=1;break}

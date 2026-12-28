@@ -18,8 +18,9 @@ $script:optionalErrors = 0
 $script:catalogOrderTables = $null
 $stationTypes = @('Station','SingleProc','ParallelStation','ParallelProc','AssemblyStation','DismantleStation','Assembly','Dismantle','PickAndPlace')
 $flowTypes = $stationTypes + @('Source','Drain','Buffer','PlaceBuffer','Store','Track','TwoLaneTrack','Line','Conveyor','AngularConverter','Turntable','Sorter','Transporter','WorkerPool','Workplace','FlowControl','Frame','FootPath','Robot','TrackSystem','AGVPool','EventController')
+$deadlineSeconds = 220
 function Check-Deadline {
- if ($started.Elapsed.TotalSeconds -gt 220) {throw 'TIMEOUT'}
+ if ($started.Elapsed.TotalSeconds -gt $deadlineSeconds) {throw 'TIMEOUT'}
 }
 function Inspect-Value([string]$expr) {
  Check-Deadline
@@ -210,7 +211,7 @@ function Invoke-PlantTask([scriptblock]$task, [string]$failure, [bool]$load3D = 
   $instance = $plant.GetCurrentProcessId()
   if ($instance -in $existing -or (Get-Process -Id $instance).ProcessName -notmatch '^PlantSimulation\d+$') { throw 'NO_ISOLATION' }
   $own = $true
-  $null = $plant.QuitAfterTime(245000)
+  $null = $plant.QuitAfterTime([int](($deadlineSeconds+25)*1000))
   $null = $plant.SetVisible($false)
   $null = $plant.SetNoMessageBox($true)
   $null = $plant.SetTrustModels($false)
@@ -228,7 +229,7 @@ function Invoke-PlantTask([scriptblock]$task, [string]$failure, [bool]$load3D = 
  } catch {
   $reason = $_.Exception.Message
   if ($reason -notin @('TIMEOUT','LIMIT','INVALID_NODE','PROGID','NO_ISOLATION','MODEL_LOAD','NO_FRAMES',
-                       'INVALID_REQUEST','STALE_MODEL','NO_CONTROLLER','PARAMETER_REJECTED',
+                       'LIVE_UNAVAILABLE','INVALID_REQUEST','STALE_MODEL','NO_CONTROLLER','PARAMETER_REJECTED',
                        'PARAMETER_OVERRIDDEN','RECIPE_INTEGER','RECIPE_SHARED','RECIPE_STOPPED','SIMULATION_ERROR','INCOMPLETE')) {
    if (!$plant) { $reason='PLANT_UNAVAILABLE' } else { $reason=$failure }
   }

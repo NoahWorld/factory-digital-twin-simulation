@@ -508,3 +508,24 @@ test('skip native-only regeneration and reject renamed instances from the previe
   });
   assert.equal(events.at(-1).body.frames[1].hasModel,false);
 });
+
+test('live jobs receive the initial clock before starting and acknowledge Plant changes',async()=>{
+  const task={...run,live:true};
+  const {api}=harness(task);
+  const beats=[];
+  api.send=async(_,action,body)=>{
+    if(action!=='heartbeat')return;
+    beats.push(body.applied);
+    return {revision:beats.length,speed:beats.length===1?0.5:8,paused:beats.length===1};
+  };
+  await runJob({},api,task,assert.fail,assert.fail,async(_,dir,file,signal,input,send,ack)=>{
+    const read=async()=>JSON.parse(await readFile(join(dir,'clock.live'),'utf8'));
+    assert.deepEqual(await read(),{speed:0.5,revision:1,paused:true});
+    ack(1);
+    for(let i=0;i<40&&beats.length<2;i++)await new Promise(resolve=>setTimeout(resolve,50));
+    assert.equal(beats[1],1);
+    assert.equal((await read()).speed,8);
+    assert.equal((await read()).paused,false);
+    return {scopes:[{frameId:'f1',seconds:3600,outputs:[]}],warnings:[]};
+  });
+});
