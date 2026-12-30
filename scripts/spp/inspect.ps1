@@ -9,6 +9,7 @@ param(
  [string] $ProgId = 'Tecnomatix.PlantSimulation.RemoteControl.26.6'
 )
 . (Join-Path $PSScriptRoot 'plant-runtime.ps1')
+$script:includeVisualFrames=$true
 
 function Inspect-Parameters([string]$ref, [string]$type, [bool]$canRun) {
  foreach ($key in @(Get-PlantAttributes $type)) {
@@ -129,8 +130,65 @@ function Get-DeviceLabel([string]$ref) {
  return $label
 }
 
+# Private rendering metadata. COM uses local bounds and angle (degrees), axis.
+# Keep it out of device parameters, the catalog API and the simulation inputs.
+function Read-Visual($obj, [string]$ref) {
+ $data = @{}
+ $type = $obj.type
+ $panel = $type -in @('Comment','Display','Variable','Button','DropDownList','Checkbox')
+ $shape = $type -in @('Track','TwoLaneTrack','FootPath','Line','Conveyor','Pipe','Turntable','Turnplate','AngularConverter','Converter')
+ $query = "$ref._3D.Position,""|"" ,$ref._3D.Rotation,""|"" ,$ref._3D.Scale"
+ if ($panel -or $shape -or $type -in @('Store','Interface')) {
+  $query += ",""|"" ,$ref._3D.BoundingBoxMin,""|"" ,$ref._3D.BoundingBoxMax"
+ }
+ $values = (Inspect-Value $query).Split('|')
+ $keys = @('position','rotation','scale','min','max')
+ for ($i=0;$i -lt [Math]::Min($keys.Count,$values.Count);$i++) {
+  if ($values[$i] -notmatch '^\[[-+0-9.eE, ]{1,160}\]$') { continue }
+  try {
+   $v = [double[]]($values[$i] | ConvertFrom-Json)
+   if ($v.Count -ne (3+[int]($i -eq 1))) { continue }
+   if ($i -eq 0) { $obj['position']=$v; continue }
+   if (($i -eq 1 -and $v[0] -eq 0) -or ($i -eq 2 -and $v[0] -eq 1 -and $v[1] -eq 1 -and $v[2] -eq 1)) { continue }
+   $data[$keys[$i]]=$v
+  } catch { $script:optionalErrors++ }
+ }
+ if (!$obj.Contains('position')) { Add-Vector $obj 'position' "$ref._3D.Position" }
+ if (!$obj.Contains('position')) { return }
+ if ($panel) {
+  $text = switch ($type) {
+   'Comment' { Inspect-Value "$ref.Text" }
+   'Button' { Inspect-Value "$ref.Caption" }
+   'Checkbox' { Inspect-Value "$ref.Caption" }
+   default { Inspect-Value "strCopy(to_str($ref.Value),1,256)" }
+  }
+  if ($text -and $text -ne 'VOID') {
+   $length=[Math]::Min(2048,$text.Length)
+   if ([char]::IsHighSurrogate($text[$length-1])) { $length-- }
+   $data['text'] = $text.Substring(0,$length)
+  }
+  foreach ($key in @('Color','BackgroundColor')) {
+   $color=Inspect-Value "$ref.$key"
+   if ($color -match '^\d{1,8}$') { $data[$key]=[int]$color }
+  }
+  if ((Inspect-Value "$ref.Transparent") -eq 'true') { $data['transparent']=$true }
+ } elseif ($shape) {
+  foreach ($key in @('Width','BaseHeight')) {
+   $value=Inspect-Value "$ref._3D.$key"
+   if ($value -match '^-?\d+(\.\d+)?$') { $data[$key]=[double]$value }
+  }
+ } elseif ($type -eq 'Store') {
+  foreach ($key in @('XDim','YDim')) {
+   $value=Inspect-Value "$ref.$key"
+   if ($value -match '^\d{1,5}$') { $data[$key]=[int]$value }
+  }
+ }
+ if ($data.Count) { return $data }
+}
+
 function Export-Frame($frame) {
  $visibility=@{}
+ $visuals=@{}
  $objects = @(foreach ($node in $frame.nodes) {
   $ref = "$($frame.ref).node($($node.i))"
   $obj = [ordered]@{
@@ -141,7 +199,8 @@ function Export-Frame($frame) {
    $label = Get-DeviceLabel $ref
    if ($label) { $obj['label'] = $label }
   }
-  Add-Vector $obj 'position' "$ref._3D.Position"
+  $visual = Read-Visual $obj $ref
+  if ($visual) { $visuals[$obj.id]=$visual }
   if ($obj.Contains('position') -and $node.t -ne 'Frame') {
    $mask=Read-GraphicsMask $ref $false
    if ($mask) { $visibility[$obj.id]=$mask }
@@ -158,6 +217,7 @@ function Export-Frame($frame) {
  $mask=Read-GraphicsMask $ref $true
  if ($mask) { $visibility['root']=$mask }
  if ($visibility.Count) { $item['graphicMasks']=$visibility }
+ if ($visuals.Count) { $item['visuals']=$visuals }
  Add-Vector $item 'position' "$ref._3D.Position"
  # These view settings are inputs to the GLB writer only. They are not device parameters.
  $ground = [ordered]@{}
@@ -185,15 +245,13 @@ Invoke-PlantTask {
   if (!(Test-Path -LiteralPath $target -PathType Leaf)) { throw 'INSPECT_ERROR' }
  }
  $manifest=[ordered]@{frames=@(foreach ($frame in $frames) { Export-Frame $frame })}
+ if ($PreviewCopy) { $manifest['previewCopy']=$true }
  if ($IncludeOrders -and !$PreviewCopy) { $manifest['orderSources'] = @(Get-PlantOrderSources) }
- if ($PreviewCopy) {
-  # Use only the installed library next to this isolated process. This path
-  # stays in the private conversion manifest, never in the API response.
-  $exe=(Get-Process -Id $instance).Path
-  if ($exe -and $exe -match '^[A-Za-z]:\\') {
-   $library=Join-Path (Split-Path -Parent $exe) 'BasicObjects'
-   if (Test-Path -LiteralPath $library -PathType Container) { $manifest['basicObjects']=$library }
-  }
+ # Trust only the installation next to the isolated Plant process.
+ $exe=(Get-Process -Id $instance -ErrorAction SilentlyContinue).Path
+ if ($exe -and $exe -match '^[A-Za-z]:\\') {
+  $library=Join-Path (Split-Path -Parent $exe) 'BasicObjects'
+  if (Test-Path -LiteralPath $library -PathType Container) { $manifest['basicObjects']=$library }
  }
  $manifest
 } 'INSPECT_ERROR' ([bool]$PreviewCopy)

@@ -6,9 +6,11 @@ import struct
 import numpy as np
 
 from structure import check, xyz
+from textures import panorama_uv, planar_uv
 
 
-def write_glb(root, bindings, meshes, target, limit, ground=None, standard=None, masks=None):
+def write_glb(root, bindings, meshes, target, limit, ground=None, standard=None, masks=None, components=None,
+              textures=None):
     too_large = "框架三维数据超出预览上限。"
     invalid = "框架含无效或不完整的三维网格。"
     gltf = dict(asset={"version": "2.0"}, scene=0, scenes=[{"nodes": []}],
@@ -17,7 +19,11 @@ def write_glb(root, bindings, meshes, target, limit, ground=None, standard=None,
         gltf["scenes"][0]["extras"] = {"plantGround": ground}
     buffer = bytearray()
     materials, geometry, variants = {}, {}, {}
+    images = {}
+    unmapped = set()
     ancestry, linked = set(), set()
+    placements = {}
+    verified = components.paths.bindings(root, components.frame, components.scale, bindings) if components and components.paths else {}
     visited = triangles = 0
 
     def accessor(array, kind, component):
@@ -35,7 +41,7 @@ def write_glb(root, bindings, meshes, target, limit, ground=None, standard=None,
         gltf["accessors"].append(item)
         return index
 
-    def primitive(mesh):
+    def primitive(mesh, textured):
         arrays = mesh.arrays()
         vertices = np.asarray(arrays["vertices"], dtype="<f4")
         faces = np.asarray(arrays["indices"]).reshape(-1)
@@ -43,6 +49,15 @@ def write_glb(root, bindings, meshes, target, limit, ground=None, standard=None,
         check(faces.dtype.kind in "iu" and len(faces) == mesh.triangle_count * 3
               and faces.min() >= 0 and faces.max() < len(vertices), invalid)
         attributes = {"POSITION": accessor(vertices, "VEC3", 5126)}
+        uv = arrays.get("uv")
+        if textured and uv is None:
+            uv = planar_uv(vertices)
+            if uv is None:
+                uv = panorama_uv(vertices)
+        if uv is not None:
+            uv = np.asarray(uv, dtype="<f4")
+            check(uv.shape == (len(vertices), 2) and np.isfinite(uv).all(), invalid)
+            attributes["TEXCOORD_0"] = accessor(uv, "VEC2", 5126)
         normals = arrays.get("normals")
         if normals is not None and len(normals):
             normals = np.asarray(normals, dtype="<f4")
@@ -52,19 +67,38 @@ def write_glb(root, bindings, meshes, target, limit, ground=None, standard=None,
         indices = accessor(faces.astype("<u2" if small else "<u4"), "SCALAR", 5123 if small else 5125)
         return dict(attributes=attributes, indices=indices)
 
-    def material(source):
+    def texture(raster):
+        if raster not in images:
+            data = raster.png()
+            check(len(buffer) + len(data) < limit, too_large)
+            index = len(images)
+            gltf.setdefault("images", []).append(dict(bufferView=len(gltf["bufferViews"]), mimeType="image/png"))
+            gltf.setdefault("textures", []).append(dict(source=index))
+            gltf["bufferViews"].append(dict(buffer=0, byteOffset=len(buffer), byteLength=len(data)))
+            buffer.extend(data)
+            buffer.extend(bytes(-len(buffer) % 4))
+            images[raster] = index
+        return images[raster]
+
+    def material(source, raster):
         color = np.asarray((source or {}).get("diffuse", [.72, .75, .78, 1]), dtype=float)
         check(color.shape in ((3,), (4,)) and np.isfinite(color).all(), invalid)
         rgba = tuple(np.clip(color, 0, 1).tolist())
         if len(rgba) == 3:
             rgba += (1.0,)
-        if rgba not in materials:
-            materials[rgba] = len(materials)
+        key = rgba, raster
+        if key not in materials:
+            materials[key] = len(materials)
             pbr = dict(baseColorFactor=[v ** 2.2 for v in rgba[:3]] + [rgba[3]],
                        metallicFactor=0, roughnessFactor=.72)
-            gltf["materials"].append(dict(doubleSided=True, alphaMode="BLEND" if rgba[3] < .99 else "OPAQUE",
+            alpha = "BLEND" if rgba[3] < .99 else "OPAQUE"
+            if raster:
+                pbr.update(baseColorTexture={"index": texture(raster)}, baseColorFactor=[1, 1, 1, rgba[3]])
+                if alpha == "OPAQUE" and min(raster.pixels[3::4]) < 255:
+                    alpha = "MASK"
+            gltf["materials"].append(dict(doubleSided=True, alphaMode=alpha,
                                           pbrMetallicRoughness=pbr))
-        return materials[rgba]
+        return materials[key]
 
     def emit(mid, mesh, surface, world, device_id):
         nonlocal triangles
@@ -72,13 +106,19 @@ def write_glb(root, bindings, meshes, target, limit, ground=None, standard=None,
             return
         triangles += mesh.triangle_count
         check(triangles <= 30000000 and len(gltf["nodes"]) < 100000, too_large)
+        raster = (surface or {}).get("texture")
+        mid = mid, raster is not None
         if mid not in geometry:
-            geometry[mid] = primitive(mesh)
-        key = mid, material(surface)
+            geometry[mid] = primitive(mesh, raster is not None)
+        if "TEXCOORD_0" not in geometry[mid]["attributes"]:
+            if raster:
+                unmapped.add(mid)
+            raster = None
+        key = mid, material(surface, raster)
         if key not in variants:
             variants[key] = len(variants)
             gltf["meshes"].append({"primitives": [dict(geometry[mid], material=key[1])]})
-        extras = {}
+        extras = dict(getattr(mesh, "extras", {}))
         if device_id is not None:
             linked.add(device_id)
             extras["deviceId"] = device_id
@@ -114,9 +154,13 @@ def write_glb(root, bindings, meshes, target, limit, ground=None, standard=None,
             world = world @ np.asarray(node.matrix).reshape(4, 4).T
             check(np.isfinite(world).all(), invalid)
         if depth == 2:
-            device_id = bindings.get(xyz(node.translation))
+            device_id = verified.get(node.id) or bindings.get(xyz(node.translation))
+            if device_id:
+                placements[device_id] = world
         first = len(gltf["nodes"])
         surface = node.material() or inherited
+        if textures and node.id in textures:
+            surface = {**(surface or {}), "texture": textures[node.id]}
         for mid in node.mesh_ids:
             check(mid in meshes, invalid)
             emit(mid, meshes[mid], surface, world, device_id)
@@ -148,7 +192,13 @@ def write_glb(root, bindings, meshes, target, limit, ground=None, standard=None,
                 emit((kind, mesh.id), mesh, surface, world @ transform, device_id)
 
     # Plant uses Z up. Three.js and glTF use Y up.
-    visit(root, np.array([[1., 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]]))
+    basis = np.array([[1., 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]])
+    visit(root, basis)
+    if components:
+        report = components.complete(emit, basis, linked, placements)
+        if unmapped:
+            report["unmappedTextures"] = len(unmapped)
+        gltf["scenes"][0].setdefault("extras", {})["plantCoverage"] = report
     check(buffer, "已定位框架，但没有可导出的三角网格。")
     gltf["buffers"].append({"byteLength": len(buffer)})
     metadata = json.dumps(gltf, separators=(",", ":"), allow_nan=False).encode()

@@ -15,6 +15,8 @@ from structure import FrameIndex, MIB, Unavailable, check, prepare_jt
 from mesh import write_glb
 from ground import read_grid
 from standard import standard_shapes
+from components import Components, PANELS, PATHS
+from extrusion import SceneIndex
 
 MAX_FRAME = 200 * MIB
 MAX_TOTAL = 500 * MIB
@@ -24,6 +26,8 @@ def read_frames(path, options=None):
     check(path.stat().st_size <= 16 * MIB)
     manifest = json.loads(path.read_text("utf-8-sig"))
     frames = manifest["frames"]
+    if options is not None and manifest.get("previewCopy") is True:
+        options["preview"] = True
     if options is not None and manifest.get("basicObjects"):
         directory = Path(manifest["basicObjects"])
         if directory.is_absolute() and directory.name == "BasicObjects" and len(directory.drive) == 2:
@@ -62,7 +66,8 @@ def frame_ground(style, frame, scale):
     return ground
 
 
-def export_frames(scene_path, frames, output, rows, style, library=None, group_containers=False):
+def export_frames(scene_path, frames, output, rows, style, library=None, group_containers=False, paths=None,
+                  preview=False, textures=None):
     cache = {}
     model = ferrojt.JtFile(str(scene_path))
     model.open()
@@ -90,31 +95,44 @@ def export_frames(scene_path, frames, output, rows, style, library=None, group_c
             target = output / (frame["id"] + ".glb")
             ground = frame_ground(style, frame, scale)
             kinds = {o["id"]: o.get("type") for o in frame["objects"]}
-            supplemented = set()
+            components = Components(frame, scale, paths, library, cache)
 
             def standard(key):
                 kind = kinds[key]
-                shapes = standard_shapes(library, kind, cache) if kind != "Frame" else []
+                if kind in PANELS or kind in PATHS or kind == "Frame" or key in frame.get("graphicMasks", {}):
+                    return kind, []
+                shapes = standard_shapes(library, kind, cache)
                 if shapes:
-                    supplemented.add(key)
+                    components.result[key] = 'standard'
                 return kind, shapes
 
             args = (root, bindings, meshes, target, min(remaining, MAX_FRAME), ground)
             masks = frame.get("graphicMasks") if group_containers else None
             try:
-                size, linked = write_glb(*args, standard=standard if library else None, masks=masks)
+                size, linked = write_glb(*args, standard=standard if library and preview else None,
+                                         masks=masks, components=components, textures=textures)
             except Exception:
-                if not library or target.exists():
+                if target.exists():
                     raise
-                # Optional standard graphics must not cost a usable native preview.
-                supplemented.clear()
+                # Retain the native preview if optional layers exceed import limits.
+                components.report = {}
                 size, linked = write_glb(*args, masks=masks)
-            if supplemented:
-                row["standardCount"] = len(supplemented)
+                row["warning"] = "附加组件转换未完成，已保留原始网格。"
+            if components.report:
+                row["coverage"] = components.report
+                counts = components.report["counts"]
+                if counts.get("standard"):
+                    row["standardCount"] = counts["standard"]
+                if counts.get("unresolved"):
+                    row["warning"] = f"已定位 {linked} 个对象，{counts['unresolved']} 个未单独定位，详见组件报告。"
+                if frame.get("visualsOmitted"):
+                    row["warning"] = "设备清单过大，已省略部分文字和尺寸信息。"
             row["hasModel"] = True
             if scale != 1:
                 row["positionScale"] = scale
             remaining -= size
+            if row.get("warning"):
+                continue
             if total == 1:
                 row["warning"] = "仅包含单一对象，依据框架和对象的两处坐标定位。"
             elif hits < total or not linked:
@@ -134,8 +152,9 @@ def convert(source, manifest, output):
     try:
         with tempfile.TemporaryDirectory(prefix="spp-jt-") as work:
             scene_path = Path(work) / "model.jt"
-            prepare_jt(source, scene_path)
+            options["textures"] = prepare_jt(source, scene_path)
             style = read_grid(source, options)
+            options["paths"] = SceneIndex(source)
             export_frames(scene_path, frames, output, rows, style, **options)
     except Exception as error:
         message = warn(error, "无法读取内嵌三维数据，请检查模型版本或文件完整性。")

@@ -19,6 +19,7 @@ $script:catalogOrderTables = $null
 $stationTypes = @('Station','SingleProc','ParallelStation','ParallelProc','AssemblyStation','DismantleStation','Assembly','Dismantle','PickAndPlace')
 $flowTypes = $stationTypes + @('Source','Drain','Buffer','PlaceBuffer','Store','Track','TwoLaneTrack','Line','Conveyor','AngularConverter','Turntable','Sorter','Transporter','WorkerPool','Workplace','FlowControl','Frame','FootPath','Robot','TrackSystem','AGVPool','EventController')
 $deadlineSeconds = 220
+$script:includeVisualFrames = $false
 function Check-Deadline {
  if ($started.Elapsed.TotalSeconds -gt $deadlineSeconds) {throw 'TIMEOUT'}
 }
@@ -63,7 +64,9 @@ function Add-PlantFrame([string]$ref, [string]$name, $parent) {
  $script:frameCount++
  if ($script:frameCount -gt 2048) { throw 'LIMIT' }
  $nodes = @(Read-Nodes $ref)
- if (!$nodes.Count -or !($nodes | Where-Object { $_.t -in $flowTypes } | Select-Object -First 1)) { return }
+ if (!$nodes.Count -or !($nodes | Where-Object {
+   $_.t -in $flowTypes -or ($script:includeVisualFrames -and $_.t -ne 'Connector')
+  } | Select-Object -First 1)) { return }
  $path = Inspect-Value $ref
  if (!$path) { throw 'INVALID_NODE' }
  $events = @($nodes | Where-Object { $_.t -eq 'EventController' })
@@ -111,12 +114,25 @@ function Read-PlantTree {
    }
   }
  }
- # Some analytics widgets are Frames of charts and methods. Keep an enclosing
- # group only if at least one descendant contributes a material-flow object.
+ # Older manifests omitted layout-only frames (e.g. fluid networks, dashboards).
+ # Retain their original enumeration for simulations of those immutable versions.
  $keep = @{}
  for ($index = $frames.Count - 1; $index -ge 0; $index--) {
   $frame = $frames[$index]
-  if (!$keep[$frame.id] -and !($frame.nodes | Where-Object { $_.t -ne 'Frame' -and $_.t -in $flowTypes } | Select-Object -First 1)) {
+  $visible = $keep[$frame.id] -or ($frame.nodes | Where-Object {
+    $_.t -ne 'Frame' -and $_.t -in $flowTypes
+   } | Select-Object -First 1)
+  if (!$visible -and $script:includeVisualFrames) {
+   # A non-material subframe can also be a purely 2D method library.
+   foreach ($node in $frame.nodes) {
+    if ($node.t -eq 'Frame') { continue }
+    if ((Inspect-Value "$($frame.ref).node($($node.i))._3D.Position") -match '^\[[-+0-9.eE, ]+\]$') {
+     $visible=$true
+     break
+    }
+   }
+  }
+  if (!$visible) {
    $frames.RemoveAt($index)
   } elseif ($frame.parentId) { $keep[$frame.parentId] = $true }
  }
@@ -220,6 +236,13 @@ function Invoke-PlantTask([scriptblock]$task, [string]$failure, [bool]$load3D = 
   Read-PlantTree
   $result = & $task
   $json = ConvertTo-Json -InputObject $result -Depth 12 -Compress
+  if ($script:includeVisualFrames -and $result.frames -and [Text.Encoding]::UTF8.GetByteCount($json) -gt 16MB) {
+   # Do not lose an entire project because of optional presentation metadata.
+   foreach ($item in $result.frames) {
+    if ($item.visuals) { $item.Remove('visuals'); $item['visualsOmitted']=$true }
+   }
+   $json = ConvertTo-Json -InputObject $result -Depth 12 -Compress
+  }
   if ($result.orderSources -and [Text.Encoding]::UTF8.GetByteCount($json) -gt 16MB) {
    $result.Remove('orderSources')
    $json = ConvertTo-Json -InputObject $result -Depth 12 -Compress

@@ -6,6 +6,7 @@ import math
 import struct
 
 import olefile
+from textures import Images
 
 MIB = 1024 * 1024
 GROUP = bytes.fromhex("1b10dd10c82ad1119b6b0080c7bb5997")
@@ -65,8 +66,18 @@ def prepare_jt(source, target):
     check(kind == 1 and length == span and compressed == span - 32)
     check((flag, algorithm) == (3, 3), "当前不支持该 JT 场景的压缩格式。")
     reader = lzma.LZMADecompressor(memlimit=96 * MIB)
-    graph = bytearray(reader.decompress(memoryview(data)[start+33:start+span], max_length=96 * MIB))
+    # A single 8K RGB panorama occupies 96 MiB before any nodes or materials.
+    # Keep a hard cap independent of the compressed size of unrelated meshes.
+    graph_limit = 160 * MIB
+    graph = bytearray()
+    compressed_data = memoryview(data)[start+33:start+span]
+    while not reader.eof and len(graph) < graph_limit:
+        graph.extend(reader.decompress(compressed_data, max_length=min(4*MIB, graph_limit-len(graph))))
+        compressed_data = b""
+        if reader.needs_input:
+            break
     check(reader.eof, "三维场景图不完整或解压后体积过大。")
+    images = Images()
     i = 0
     for _ in range(500000):
         check(i + 20 <= len(graph))
@@ -75,6 +86,7 @@ def prepare_jt(source, target):
         if guid == b"\xff" * 16:
             break
         check(21 <= length and i + 4 + length <= len(graph))
+        images.collect(guid, memoryview(graph)[i+20:i+4+length])
         if guid != GROUP and is_group(graph, i, i + 4 + length):
             graph[i+4:i+20] = GROUP
         i += 4 + length
@@ -88,6 +100,7 @@ def prepare_jt(source, target):
         out.write(data[start:start+20])
         out.write(struct.pack("<IIIB", span, 3, len(replacement)+1, 3))
         out.write(replacement)
+    return images.bindings()
 
 
 def xyz(values, scale=1):
@@ -97,7 +110,13 @@ def xyz(values, scale=1):
     point = tuple(float(x) * scale for x in values)
     if not all(math.isfinite(x) for x in point):
         return None
-    return tuple(round(x, 3) for x in point)
+    # JT placement matrices are float32. A COM double exactly at a half-mm
+    # boundary must round on the same side as its stored JT counterpart.
+    try:
+        return tuple(round(x, 3) for x in struct.unpack("<3f", struct.pack("<3f", *point)))
+    except OverflowError:
+        # Keep finite outliers in the frame size denominator.
+        return tuple(round(x, 3) for x in point)
 
 
 class FrameIndex:

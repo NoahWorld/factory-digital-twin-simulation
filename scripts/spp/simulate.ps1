@@ -277,6 +277,14 @@ function Invoke-Controller($scope) {
 }
 
 $request = Read-SimulationRequest
+# A frame containing only non-flow objects could not occur in a legacy
+# manifest. Recreate the corresponding enumeration, then verify every object.
+foreach ($candidate in $request.frames) {
+ if (!($candidate.objects | Where-Object { $_.type -in $flowTypes } | Select-Object -First 1)) {
+  $script:includeVisualFrames=$true
+  break
+ }
+}
 $enableDynamics = $request.acceptsDynamics -is [bool] -and $request.acceptsDynamics
 if ($enableDynamics -or ($request.acceptsReplay -is [bool] -and $request.acceptsReplay)) {
  . (Join-Path $PSScriptRoot 'replay.ps1')

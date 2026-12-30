@@ -1,6 +1,7 @@
 """Read optional Plant standard device meshes from the local BasicObjects library."""
 
 from pathlib import Path
+import re
 import tempfile
 
 import ferrojt
@@ -9,22 +10,13 @@ import numpy as np
 from structure import MIB, check, prepare_jt
 
 
-# Match internal Plant classes only. No file paths, display names or custom
-# library names supplied by the model are used to discover files.
-_CLASSES = frozenset({
-    "Source", "Drain", "Station", "ParallelStation", "AssemblyStation", "DismantleStation",
-    "Buffer", "PlaceBuffer", "Store", "PickAndPlace", "Sorter", "FlowControl", "Frame",
-    "Conveyor", "Track", "TwoLaneTrack", "AngularConverter", "Converter", "Turntable",
-    "Turnplate", "FootPath", "Transporter", "Worker", "WorkerPool", "AGVPool", "Workplace",
-    "Part", "Container",
-})
 _ALIASES = {
     "SingleProc": "Station", "ParallelProc": "ParallelStation",
     "Assembly": "AssemblyStation", "Dismantle": "DismantleStation", "Line": "Conveyor",
 }
 
 
-def _shapes(model):
+def _shapes(model, textures, *, default_pose=False):
     meshes = {}
     for mesh in model.lsg.meshes():
         check(len(meshes) < 512 and mesh.id not in meshes)
@@ -48,6 +40,8 @@ def _shapes(model):
             matrix = matrix @ local
             check(np.isfinite(matrix).all())
         surface = node.material() or inherited
+        if textures and node.id in textures:
+            surface = {**(surface or {}), "texture": textures[node.id]}
         for mid in node.mesh_ids:
             mesh = meshes[mid]
             if not mesh.triangle_count:
@@ -59,7 +53,15 @@ def _shapes(model):
             target = node.instance_target()
             check(target is not None)
             visit(target, matrix, surface, depth + 1)
-        for child in node:
+        children = list(node)
+        if default_pose and len(children) > 1:
+            # Some stock models store a default mesh alongside one named group
+            # per animation key frame. A static exhibit shows a single pose.
+            names = [getattr(child, 'name', '') for child in children]
+            if names.count('default') == 1 and all(
+                    name == 'default' or re.fullmatch(r'[A-Za-z_]+[0-9]+', name or '') for name in names):
+                children = [children[names.index('default')]]
+        for child in children:
             if child is not None:
                 visit(child, matrix, surface, depth + 1)
         ancestry.remove(node.id)
@@ -70,26 +72,61 @@ def _shapes(model):
     return shapes
 
 
+def catalog(directory):
+    """Enumerate local installation files. A model can only select an exact key."""
+    if not directory:
+        return {}
+    folder = Path(directory)
+    try:
+        parent = folder.resolve(strict=True)
+        result = {}
+        for file in folder.glob("*.s3d"):
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", file.stem):
+                continue
+            try:
+                if (not file.is_symlink() and file.is_file() and file.resolve(strict=True).parent == parent
+                        and 0 < file.stat().st_size <= 4 * MIB):
+                    result[file.stem] = file
+            except OSError:
+                continue
+        return result
+    except OSError:
+        return {}
+
+
+def template(directory, kind, cache):
+    if not directory or not isinstance(kind, str):
+        return None
+    folder = Path(directory)
+    key = (folder, None)
+    name = _ALIASES.get(kind, kind)
+    if key not in cache:
+        cache[key] = catalog(directory), set()
+    sources, missing = cache[key]
+    # A late installation or replacement can share the directory's time stamp
+    # on Windows. Retry each miss once, bounding scans for unknown type names.
+    if name not in sources and name not in missing and len(missing) < 128:
+        sources.update(catalog(directory))
+        missing.add(name)
+    return sources.get(name)
+
+
 def standard_shapes(directory, kind, cache):
     """Get (local Z-up matrix, JT mesh, material) tuples, cached for one import."""
-    if not directory or not isinstance(kind, str):
+    source = template(directory, kind, cache)
+    if not source:
         return []
-    name = _ALIASES.get(kind, kind)
-    if name not in _CLASSES:
-        return []
-    folder = Path(directory)
-    key = (folder, name)
+    key = (source.parent, source.stem)
     if key not in cache:
         try:
-            source = folder / (name + ".s3d")
-            check(source.is_file() and source.resolve(strict=True).parent == folder.resolve(strict=True))
-            check(0 < source.stat().st_size <= 4 * MIB)
+            check(0 < source.stat().st_size <= 4 * MIB and not source.is_symlink())
+            check(source.resolve(strict=True).parent == source.parent.resolve(strict=True))
             with tempfile.TemporaryDirectory(prefix="spp-standard-") as tmp:
                 path = Path(tmp) / "device.jt"
-                prepare_jt(source, path)
+                textures = prepare_jt(source, path)
                 model = ferrojt.JtFile(str(path))
                 model.open()
-                shapes = _shapes(model)
+                shapes = _shapes(model, textures, default_pose=True)
             # Retain the owning JT alongside the mesh wrappers and never
             # resolve individual mesh IDs outside their originating document.
             cache[key] = (model if shapes else None, shapes)
