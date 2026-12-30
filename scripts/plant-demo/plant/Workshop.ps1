@@ -1,5 +1,5 @@
 ﻿# Native Plant graphics. Geometry is embedded when the verified SPP is saved.
-function New-WorkshopAssets([string]$Folder,[string]$NodeExe) {
+function New-WorkshopAssets([string]$Folder,[string]$NodeExe,[switch]$Flex,[switch]$Bottling) {
     [void][IO.Directory]::CreateDirectory($Folder)
     Add-Type -AssemblyName System.Drawing
     $font=New-Object System.Drawing.FontFamily('Microsoft YaHei UI')
@@ -9,6 +9,27 @@ function New-WorkshopAssets([string]$Folder,[string]$NodeExe) {
         reflow='06    回 流 焊'; aoi='07  AOI'; unloader='08  下板'; clock='仿真时间';
         inlet='累计上板'; work='在线在制'; output='完成下板'; recipe='工艺参数'; events='事件记录';
         esd='ESD'; entry='01'; exit='02'
+    }
+    if ($Flex) {
+        $labels.brand='SMT   /   FLEX'
+        $labels.hall='表面贴装与返修复检'
+        $labels.buffer='09  返修缓存'
+        $labels.reflow='05  回流焊'
+        $labels.aoi='06  AOI'
+        $labels.unloader='07  下板'
+        $labels['repair']='10  返修工位'
+        $labels['pass']='08  良品'
+        $labels['hold']='待人工处理'
+        $labels['reject']='报废隔离'
+        $labels['loop']='返修复检区'
+    }
+    if ($Bottling) {
+        $labels=[ordered]@{
+            juice='FRESH   /   01'; hall='果汁灌装车间'; EmptyBottles='01   空瓶供料'; Rinse='02   冲洗';
+            QueueFIFO='03   积瓶'; Filler='04   灌装'; Capper='05   旋盖'; Labeler='06   贴标';
+            Coder='07   喷码'; Dispatch='08   出货'; batch='批次追踪'; mark='FRESH'; code='LOT   0626';
+            feed='投 入'; wip='在 制'; done='出 货'
+        }
     }
     $letters=[ordered]@{}
     foreach ($n in $labels.Keys) {

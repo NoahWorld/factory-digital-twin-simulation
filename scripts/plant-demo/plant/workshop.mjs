@@ -77,7 +77,7 @@ function emit(name) {
     const spec=["steel","alloy","glass","duct"].includes(id)?.38:.09;
     body+="Shape { appearance Appearance { material Material { diffuseColor "+rgb.map(round).join(" ")+
       " ambientIntensity 0.42 specularColor "+[spec,spec,spec].join(" ")+" shininess 0.31 emissiveColor "+
-      rgb.map(c=>round(c*glow)).join(" ")+" transparency "+(id==="glass"?.62:0)+" } }\n";
+      rgb.map(c=>round(c*glow)).join(" ")+" transparency "+(id==="glass"?.62:id==="bottle"?.48:0)+" } }\n";
     body+="geometry IndexedFaceSet { solid TRUE creaseAngle 0.44 coord Coordinate { point [\n"+
       [...indices.keys()].join(",\n")+"\n] } coordIndex [\n"+faces.join(",\n")+"\n] } }\n";
   }
@@ -95,6 +95,14 @@ function assembly(node,x,y,z) {
     if (n.parent.userData.tower) key="smoke";
     mesh(n.geometry,key,n.matrixWorld);
   });
+}
+if (letters.juice) {
+  Object.assign(palette,{orange:"fa8517", citrus:"ffb021",leaf:"3cb56e",teal:"007d79",inkBlue:"103744",
+    pearl:"e5eeeb",tint:"9fe3df",bottle:"8ac4d3",epoxy:"91aeae",line:"ebf4e9"});
+  const {bottlingGraphics}=await import("./bottling-graphics.mjs");
+  const layout=bottlingGraphics({T,part,box,rail,sign,emit});
+  writeFileSync(join(out,"bottling.json"),JSON.stringify(layout),{flag:"wx"});
+  process.exit(0);
 }
 machines();
 deck();
@@ -129,6 +137,12 @@ for(const [x,z] of [[-.12,-.06],[.066,.03],[.15,-.08],[-.13,.09]]) {
 }
 for(let i=0;i<14;i++) box("brass",-.195+i*.029,.011,.15,.017,.005,.027);
 emit("PCB");
+if (letters.loop) {
+  const {flexGraphics}=await import("./flex-graphics.mjs");
+  const plan=flexGraphics({box,rail,sign,emit,layout});
+  writeFileSync(join(out,"flex.json"),JSON.stringify(plan),{flag:"wx"});
+  process.exit(0);
+}
 // Keep the vehicle and its contact shadow out of the static floor. Export the
 // same time/position knots as the Web GLB, including the two docking pauses.
 const carrier=scene.getObjectByName("AGV");
