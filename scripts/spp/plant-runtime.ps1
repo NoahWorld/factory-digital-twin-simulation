@@ -157,7 +157,7 @@ function Test-ManifestNumber($text) {
 
 function Test-PlantParameter([string]$key, $value) {
  if (!(Test-PlantNumber $value)) { return $false }
- if ($key -ceq 'Number' -and $value -eq -1) { return $true }
+ if ($key -ceq 'Number' -and $value -in @(-1,0)) { return $true }
  if ($value -lt 0 -or $value -gt 1000000) { return $false }
  switch ($key) {
   { $_ -in @('ProcTime','SetupTime','Interval') } { return $true }

@@ -270,6 +270,7 @@ export function mergeFrames(frames, geometry, acceptsTopology=false, acceptsLabe
 
 // Send only model data into the Plant subprocess. In particular the job lease,
 // platform token and any server-supplied paths stay outside the request file.
+import {programRequest} from './behavior-program.mjs';
 const attributes=new Set(['ProcTime','SetupTime','Interval','Capacity','Number','Length','Speed']);
 function numericSource(text) {
   return typeof text==='string' && /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?$/.test(text.trim())
@@ -300,13 +301,48 @@ export function simulationRequest(job) {
   }
   if(!active.size||(frameId!=='all'&&!active.has(frameId)))throw new TaskError('NO_CONTROLLER');
   const edits=new Set();
-  const checked=changes.map(({frameId:id,objectId,key,value})=>{
+  let flow,program;
+  for(const entry of changes){
+    if(entry.key==='BehaviorProgram'){
+      if(flow||program)reject();
+      program=programRequest(entry,byId,eligible,frameId,attributes,numericSource,reject);
+      continue;
+    }
+    if(entry.key!=='BehaviorFlow')continue;
+    if(program)reject();
+    const {frameId:id,objectId,outletId,value,steps}=entry;
+    const gate=steps?.[0]?.kind==='waitCount';
+    if(flow || !eligible.has(id) || !/^n[1-9][0-9]{0,8}$/.test(objectId) || !/^n[1-9][0-9]{0,8}$/.test(outletId) ||
+       !Number.isInteger(value)||value<1||value>(gate?1e6:10000)||!Array.isArray(steps)||steps.length>32)reject();
+    const objects=byId.get(id).objects;
+    if(objects.find(o=>o.id===objectId)?.type!=='Source'||objects.find(o=>o.id===outletId)?.type!=='Drain')reject();
+    if(gate){
+      const params=objects.find(o=>o.id===objectId).parameters?.filter(p=>p.key==='Number');
+      if(steps.length!==2||steps[0].index!==0||'value' in steps[0]||steps[1]?.index!==1||
+         steps[1].kind!=='stopFeed'||steps[1].value!==0||params?.length!==1||!numericSource(params[0].value))reject();
+      flow={frameId:id,objectId,outletId,value,steps:[{kind:'waitCount'},{kind:'stopFeed',value:0}]};
+      continue;
+    }
+    let phase=0;
+    const legacy=steps.map((step,index)=>{
+      if(step.index!==index)reject();
+      if(step.kind==='wait' && phase!==1 && Number.isInteger(step.value) && step.value>=0 && step.value<=86400)
+        return {kind:'wait',value:step.value};
+      if(step.kind==='feedOne' && phase===0)phase=1;
+      else if(step.kind==='waitExit' && phase===1)phase=2;
+      else reject();
+      return {kind:step.kind};
+    });
+    if(phase!==2)reject();
+    flow={frameId:id,objectId,outletId,value,steps:legacy};
+  }
+  const checked=changes.filter(c=>c.key!=='BehaviorFlow'&&c.key!=='BehaviorProgram').map(({frameId:id,objectId,key,value})=>{
     const identity=[id,objectId,key].join('/');
     if(!eligible.has(id)||!/^n[1-9][0-9]{0,8}$/.test(objectId)||
        !attributes.has(key)||edits.has(identity)||!Number.isFinite(value)||value>1e6)reject();
     if(value<0 && !(key==='Number' && value===-1))reject();
     if((['Capacity','Number'].includes(key)&&!Number.isInteger(value))||
-       (['Capacity','Number','Length','Speed'].includes(key)&&value===0))reject();
+       (['Capacity','Length','Speed'].includes(key)&&value===0))reject();
     const obj=byId.get(id).objects.find(o=>o.id===objectId);
     if(!Array.isArray(obj?.parameters) || (key==='Number' && obj.type!=='Source'))reject();
     const parameters=obj.parameters.filter(p=>p.key===key);
@@ -316,7 +352,7 @@ export function simulationRequest(job) {
     edits.add(identity);
     return {frameId:id,objectId,key,value};
   });
-  return {frameId,seconds,changes:checked,frames,
+  return {frameId,seconds,changes:checked,frames,...(flow?{flow}:{}),...(program?{program}:{}),
     ...(job.acceptsReplay===true ? {acceptsReplay:true} : {}),
     ...(job.acceptsDynamics===true ? {acceptsDynamics:true} : {}),
     ...(job.live===true ? {live:true} : {})};
@@ -411,6 +447,7 @@ export async function simulate(cfg,dir,source,signal,request,sendLive,acknowledg
     '-Source',source,'-RequestFile',requestFile,'-OutputFile',output,'-ProgId',cfg.progId],
     dir,signal,'SIMULATION_ERROR',request.live ? 259235000 : 255000,feed ? line=>{
       if(/^SPP-CLOCK [0-9]+$/.test(line))acknowledge?.(Number(line.slice(10)));
+      else if(/^SPP-PAUSE [0-9]+$/.test(line))acknowledge?.(Number(line.slice(10)),true);
       else feed.line(line);
     } : undefined);
   await feed?.flush();
@@ -446,7 +483,7 @@ export async function runJob(cfg,api,job,reader=inspect,converter=convert,runner
   const {signal}=controller;
   let stage=job.kind==='run'?'simulating':'reading', pending=null;
   const live=job.kind==='run'&&job.live===true;
-  let applied=-1,revision=-1,written=0,renewed=Date.now();
+  let applied=-1,revision=-1,written=0,renewed=Date.now(),pauseAt;
   function publishClock(clock) {
     if(!clock||!Number.isSafeInteger(clock.revision)||clock.revision<0||
        ![0.5,1,2,4,8,16,60,240].includes(clock.speed)||typeof clock.paused!=='boolean')
@@ -461,10 +498,11 @@ export async function runJob(cfg,api,job,reader=inspect,converter=convert,runner
   async function heartbeat(next) {
     if(pending)await pending;
     if(next)stage=next;
-    pending=api.send(job,'heartbeat',live?{stage,applied}:{stage},signal);
+    pending=api.send(job,'heartbeat',live?{stage,applied,...(pauseAt!==undefined?{pauseAt}:{})}:{stage},signal);
     try {
       const reply=await pending;
       if(live&&!signal.aborted)publishClock(reply);
+      if(pauseAt!==undefined&&revision>pauseAt)pauseAt=undefined;
       renewed=Date.now();
     } finally { pending=null; }
   }
@@ -485,7 +523,9 @@ export async function runJob(cfg,api,job,reader=inspect,converter=convert,runner
           if(error.status===409||error.status===403)controller.abort();
         }
       } : undefined;
-      const result=await runner(cfg,dir,source,signal,request,sendLive,n=>{if(n<=revision)applied=Math.max(applied,n);});
+      const result=await runner(cfg,dir,source,signal,request,sendLive,(n,pause)=>{
+        if(pause)pauseAt=n;else if(n<=revision)applied=Math.max(applied,n);
+      });
       signal.throwIfAborted();
       attachReplay(result,request.acceptsReplay,request);
       await api.send(job,'complete',{result},signal);

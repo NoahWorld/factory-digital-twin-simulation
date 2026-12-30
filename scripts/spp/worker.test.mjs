@@ -137,6 +137,56 @@ test('accepts an unchanged baseline and edits beneath a shared event controller'
   assert.throws(()=>simulationRequest({...run, frames:[{...group[0],parentId:'f2'},group[1]]}),/INVALID_REQUEST/);
 });
 
+test('behavior program lowers ordered nodes independently, and rejects malformed references',()=>{
+  const objects=[{id:'n1',type:'Source',parameters:[{key:'Number',value:'60'}]},{id:'n2',type:'Drain'}];
+  const frames=[{...group[0],objects},{...group[1],objects,controller:true,parentId:undefined}];
+  const slots=[{kind:'Number',frameId:'f1',objectId:'n1'},{kind:'count',frameId:'f1',objectId:'n2'},{kind:'local'}]
+    .map((s,index)=>({index,value:0,...s}));
+  const steps=[[-1,'root'],[0,'parallel'],[1,'subtree'],[2,'sequence'],
+    [3,'condition',{slot:1,op:'>=',value:8,until:true}],[3,'set',{slot:0,value:0}],
+    [1,'race'],[6,'log',{message:'"literal text"'}],[6,'add',{slot:2,value:1}]]
+    .map(([parent,kind,options],index)=>({parent,kind,index,...options}));
+  const tree={key:'BehaviorProgram',frameId:'f1',objectId:'tree',value:1,treeId:'demo',slots,steps};
+  const parse=(...changes)=>simulationRequest({...run,frameId:'all',frames,changes});
+  const {program,changes}=parse(tree);
+  assert.deepEqual(changes,[]);
+  assert.deepEqual(program.nodes[1].children,[3,7]);
+  assert.deepEqual(program.nodes[4],{parent:4,children:[],kind:'condition',slot:2,value:8,op:'>=',until:true});
+  assert.deepEqual(program.nodes[6].children,[8,9]);
+  assert.equal(program.nodes[7].message,'"literal text"');
+  for(const [where,i,change] of [
+    ['steps',2,{parent:8}],['steps',2,{kind:'root'}],['steps',6,{kind:'unknown'}],['steps',8,{parent:3}],
+    ['steps',4,{op:'bad'}],['steps',4,{slot:0}],['steps',5,{slot:1}],['steps',8,{value:Infinity}],
+    ['slots',0,{objectId:'n2'}],['slots',1,{frameId:'f2'}],['slots',2,{index:1}],
+  ]){
+    const edited=structuredClone(tree);
+    Object.assign(edited[where][i],change);
+    assert.throws(()=>parse(edited),/INVALID_REQUEST/);
+  }
+  assert.throws(()=>parse(tree,tree),/INVALID_REQUEST/);
+});
+
+test('behavior flow uses typed endpoints and an ordered bounded program only',()=>{
+  const obj=[{id:'n1',type:'Source'},{id:'n2',type:'Drain'}];
+  const flow={key:'BehaviorFlow',frameId:'f1',objectId:'n1',outletId:'n2',value:3,treeId:'example',
+    steps:[{index:0,kind:'feedOne'},{index:1,kind:'waitExit'},{index:2,kind:'wait',value:5}]};
+  const parse=(...changes)=>simulationRequest({...run,frameId:'all',frames:[{...group[0],objects:obj}],changes});
+  const request=parse(flow);
+  assert.deepEqual(request.changes,[]);
+  assert.deepEqual(request.flow.steps,[{kind:'feedOne'},{kind:'waitExit'},{kind:'wait',value:5}]);
+  for(const extra of [{outletId:'n1'},{objectId:'n2'},{value:0},{value:10001},{steps:flow.steps.slice(0,1)},
+    {steps:[...flow.steps,{index:3,kind:'unexpected'}]},{steps:[...flow.steps,{index:3,kind:'wait',value:-1}]}])
+    assert.throws(()=>parse({...flow,...extra}),/INVALID_REQUEST/);
+  assert.throws(()=>parse(flow,flow),/INVALID_REQUEST/);
+  const gated={...flow,value:200,steps:[{index:0,kind:'waitCount'},{index:1,kind:'stopFeed',value:0}]};
+  assert.throws(()=>parse(gated),/INVALID_REQUEST/);
+  obj[0].parameters=[{key:'Number',value:'60'}];
+  assert.deepEqual(parse(gated).flow.steps,[{kind:'waitCount'},{kind:'stopFeed',value:0}]);
+  for(const extra of [{value:0},{value:1.5},{value:1e6+1},{outletId:'n1'},{steps:[...gated.steps,{index:2,kind:'feedOne'}]},
+    {steps:[gated.steps[0],{...gated.steps[1],value:1}]},{steps:[gated.steps[0],{index:1,kind:'waitExit'}]}])
+    assert.throws(()=>parse({...gated,...extra}),/INVALID_REQUEST/);
+});
+
 function parameterRun(type,key,source,value,flags={}) {
   const parameters=[{key,value:source,...flags}];
   return {...run,frameId:'f1',
@@ -147,7 +197,7 @@ function parameterRun(type,key,source,value,flags={}) {
 test('numeric standard fields from old manifests permit attempts without an editable grant',()=>{
   for(const [type,key,source,value] of [
     ['Station','ProcTime','1.2E+2',1],['Station','SetupTime','0',0],
-    ['Source','Interval','0.5',1.5],['Source','Number','-1',100],['Source','Number','100',-1],
+    ['Source','Interval','0.5',1.5],['Source','Number','-1',100],['Source','Number','100',-1],['Source','Number','60',0],
     ['ParallelStation','Capacity','5',1],['Store','Capacity','10',30],
     ['Track','Length','3',.25],['Conveyor','Speed','0',.5]
   ]) {
@@ -164,7 +214,7 @@ test('an editable flag cannot authorize non-numeric sources or invalid replaceme
   }
   for(const [type,key,values] of [
     ['Station','Unknown',[1]],['Station','Number',[-1,1]],['Station','ProcTime',[-1,1e7]],
-    ['Source','Number',[-2,0,1.2]],['Buffer','Capacity',[-1,0,1.2]],
+    ['Source','Number',[-2,-0.5,1.2]],['Buffer','Capacity',[-1,0,1.2]],
     ['Track','Length',[0,-1]],['Line','Speed',[0,-1]]
   ]) {
     for(const value of values) {
@@ -181,7 +231,7 @@ test('Plant revalidates a legacy request and rejects distributions, failed write
     // Import only the declarations in these local scripts. Do not open a model or start Plant.
     const check = `
       $ErrorActionPreference='Stop'
-      foreach ($file in @('plant-runtime.ps1','inspect.ps1','simulate.ps1','replay.ps1','dynamics.ps1','live.ps1')) {
+      foreach ($file in @('plant-runtime.ps1','inspect.ps1','simulate.ps1','behavior-program.ps1','behavior-flow.ps1','replay.ps1','dynamics.ps1','live.ps1')) {
         $errors=$null
         $ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path,[ref]$null,[ref]$errors)
         if ($errors) { throw $errors[0] }
@@ -192,9 +242,15 @@ test('Plant revalidates a legacy request and rejects distributions, failed write
         }
       }
       $ci=[Globalization.CultureInfo]::InvariantCulture
+      $old=@{frameId='f1';objectId='n1';outletId='n2';value=4;steps=@(@{kind='feedOne'},@{kind='waitExit'})}
+      $program=Convert-LegacyFlow $old
+      if ($program.nodes[1].kind -ne 'repeat' -or $program.nodes[2].children[1] -ne 5 -or $program.nodes[4].objectId -ne 'n2') {throw 'legacy sequence'}
+      $old.steps=@(@{kind='waitCount'},@{kind='stopFeed';value=0})
+      $program=Convert-LegacyFlow $old
+      if ($program.slots[0].objectId -ne 'n2' -or $program.nodes[2].value -ne 4 -or $program.nodes[3].kind -ne 'set') {throw 'legacy count'}
       $stationTypes=@('Station','ParallelStation')
       if (!(Test-ManifestNumber '1e-3') -or (Test-ManifestNumber '1e309') -or (Test-ManifestNumber 'x')) { throw 'source' }
-      if (!(Test-PlantParameter Number (-1)) -or (Test-PlantParameter Number 0) -or (Test-PlantParameter Capacity (-1))) { throw 'count' }
+      if (!(Test-PlantParameter Number (-1)) -or !(Test-PlantParameter Number 0) -or (Test-PlantParameter Capacity 0)) { throw 'count' }
       if (!(Test-PlantCandidate ParallelStation Capacity 5 $null) -or (Test-PlantCandidate Station Number (-1) $null)) { throw 'type' }
       if ((Test-PlantCandidate Station ProcTime 7 $null) -or (Test-PlantCandidate Station ProcTime 7 'Norm')) { throw 'distribution' }
       $request=@{frameId='all';changes=@(@{frameId='f1';objectId='n1';key='ProcTime';value=5})}

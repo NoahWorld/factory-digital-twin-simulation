@@ -8,6 +8,8 @@ param(
 . (Join-Path $PSScriptRoot 'plant-runtime.ps1')
 . (Join-Path $PSScriptRoot 'recipe.ps1')
 . (Join-Path $PSScriptRoot 'controller.ps1')
+. (Join-Path $PSScriptRoot 'behavior-flow.ps1')
+. (Join-Path $PSScriptRoot 'behavior-program.ps1')
 
 function Read-SimulationRequest {
  try {
@@ -165,6 +167,12 @@ function Invoke-Controller($scope) {
  # A later edit can change a previously written property.
  Assert-ChangesApplied $edits
 
+ $program=$request.program
+ if ($request.flow) {
+  if ($program) {throw 'INVALID_REQUEST'}
+  $program=Convert-LegacyFlow $request.flow
+ }
+ $bt = Start-PlantProgram $scope $program $eventRef
  $empty = Test-EmptyController $scope
  if ($empty) { Add-EndEvent $scope }
  $recorder = $null
@@ -199,7 +207,13 @@ function Invoke-Controller($scope) {
   }
   if ($plant.HasSimulationError()) { throw 'SIMULATION_ERROR' }
   if (!$enableLive) { Start-Sleep -Milliseconds 50; $running=$plant.IsSimulationRunning(); continue }
-  if ($clock -and !$clock.paused -and !$plant.IsSimulationRunning()) { break }
+  if ($clock -and !$clock.paused -and !$plant.IsSimulationRunning()) {
+   if (!$bt -or (Get-PlantValue $bt.command) -ne 1 -or !$request.managedClock) { break }
+   $null=$plant.SetValue($bt.command,0)
+   [Console]::Out.WriteLine("SPP-PAUSE $($clock.revision)")
+   $clock.paused=$true
+   $cursor.next=0
+  }
   $command = Read-Clock $clockFile
   if (!$clock -or $clock.revision -lt $command.revision) {
    Set-LiveClock $eventRef $path $clock $command
@@ -218,9 +232,11 @@ function Invoke-Controller($scope) {
   Start-Sleep -Milliseconds 50
  } while ($running)
  $time = Get-PlantValue "$eventRef.SimTime"
- if ($inputs.Count -and (Test-PlantNumber $time) -and $time -eq 0) { throw 'RECIPE_STOPPED' }
- if (!(Test-PlantNumber $time) -or $time -ne $request.seconds) { throw 'INCOMPLETE' }
- Assert-ChangesApplied $edits
+ $interrupted = $bt -and (Get-PlantValue $bt.command) -gt 0
+ if (!$interrupted -and $inputs.Count -and (Test-PlantNumber $time) -and $time -eq 0) { throw 'RECIPE_STOPPED' }
+ if (!(Test-PlantNumber $time) -or ($time -ne $request.seconds -and !$interrupted)) { throw 'INCOMPLETE' }
+ if ($bt) { Confirm-PlantProgram $bt $program $edits }
+ else { Assert-ChangesApplied $edits }
  foreach ($entry in $inputs) {
   if (!(Test-RecipeNumber (Get-PlantValue $entry.address) $entry.value)) { throw 'PARAMETER_OVERRIDDEN' }
  }
@@ -231,6 +247,8 @@ function Invoke-Controller($scope) {
  if ($empty) { $warnings.Add("$($scope.id) 仅包含事件控制器，没有设备或出口，不计入产量。") }
  elseif (!$outputs.Count) { $warnings.Add("$($scope.id) 所选范围没有 Drain 出口，无法给出独立产量。") }
  $result = [ordered]@{frameId=$scope.id;seconds=$time;outputs=$outputs}
+ # A deliberate stop does not have a complete playback timeline.
+ if ($interrupted -and $time -lt $request.seconds) {return $result}
  if ($recorder) {
   try {
    $samples = Read-MaterialReplay $recorder
