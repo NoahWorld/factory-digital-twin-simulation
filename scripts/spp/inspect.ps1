@@ -195,6 +195,12 @@ function Export-Frame($frame) {
    id="n$($node.i)"; name=$node.name; type=$node.t
    parameters=@(if (!$PreviewCopy) { Inspect-Parameters $ref $node.t ([bool]$frame.controllerId) })
   }
+  # The SMT order table controls the source count at Init. A numeric override would be discarded.
+  if ($frame.path -cmatch '^\.模型\.SMT_Orders\.line[12]$' -and $node.t -eq 'Source' -and $node.name -ceq '上板机') {
+   foreach ($p in $obj.parameters) {
+    if ($p.key -eq 'Number') { $p.value='由排产表控制'; $p.editable=$false }
+   }
+  }
   if (!$PreviewCopy -and !$SkipLabels) {
    $label = Get-DeviceLabel $ref
    if ($label) { $obj['label'] = $label }

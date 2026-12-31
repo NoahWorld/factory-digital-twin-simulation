@@ -7,6 +7,7 @@ param(
 )
 . (Join-Path $PSScriptRoot 'plant-runtime.ps1')
 . (Join-Path $PSScriptRoot 'recipe.ps1')
+. (Join-Path $PSScriptRoot 'schedule.ps1')
 . (Join-Path $PSScriptRoot 'controller.ps1')
 . (Join-Path $PSScriptRoot 'behavior-flow.ps1')
 . (Join-Path $PSScriptRoot 'behavior-program.ps1')
@@ -162,6 +163,7 @@ function Invoke-Controller($scope) {
  $null = $plant.SetValue("$eventRef.End",[double]$request.seconds)
  if ((Get-PlantValue "$eventRef.End") -ne $request.seconds) { throw 'INCOMPLETE' }
  $edits = @($changes | Where-Object { Test-Descendant $_.frame $scope.id })
+ if ($request.schedule) { Set-SmtSchedule $scope }
  $inputs = @(Sync-RecipeInputs $edits)
  foreach ($change in $edits) { Set-Change $change }
  # A later edit can change a previously written property.
@@ -174,7 +176,7 @@ function Invoke-Controller($scope) {
  }
  $bt = Start-PlantProgram $scope $program $eventRef
  $empty = Test-EmptyController $scope
- if ($empty) { Add-EndEvent $scope }
+ if ($empty -or $scope.path -ceq '.模型.SMT_Orders') { Add-EndEvent $scope }
  $recorder = $null
  if (!$empty -and $request.acceptsReplay -is [bool] -and $request.acceptsReplay) {
   try { $recorder = Start-MaterialReplay $scope }
@@ -234,7 +236,18 @@ function Invoke-Controller($scope) {
  $time = Get-PlantValue "$eventRef.SimTime"
  $interrupted = $bt -and (Get-PlantValue $bt.command) -gt 0
  if (!$interrupted -and $inputs.Count -and (Test-PlantNumber $time) -and $time -eq 0) { throw 'RECIPE_STOPPED' }
- if (!(Test-PlantNumber $time) -or ($time -ne $request.seconds -and !$interrupted)) { throw 'INCOMPLETE' }
+ $completed=0
+ if ($request.schedule -and ($request.trackCompletion -or $request.untilComplete)) {
+  $completed=Read-SmtNumber '.模型.SMT_Orders.TwinCompleted'
+  if ($completed -gt $time+0.0001) {throw 'INCOMPLETE'}
+ }
+ $early=$request.untilComplete -and $completed -gt 0 -and [math]::Abs($completed-$time) -lt 0.0001
+ if ($early) {
+  # EventController.stop does not call EndSim. Collect station counters at this same instant.
+  $null=$plant.ExecuteSimTalk('.模型.SMT_Orders.EndSim')
+  $completed=$time
+ }
+ if (!(Test-PlantNumber $time) -or ($time -ne $request.seconds -and !$interrupted -and !$early)) { throw 'INCOMPLETE' }
  if ($bt) { Confirm-PlantProgram $bt $program $edits }
  else { Assert-ChangesApplied $edits }
  foreach ($entry in $inputs) {
@@ -243,15 +256,24 @@ function Invoke-Controller($scope) {
  if ($inputs.Count) {
   $warnings.Add("$($scope.id) 已在仿真副本中同步 $($inputs.Count) 项初始化配方，并核对配方和设备参数。")
  }
+ if ($request.schedule) { Confirm-SmtSchedule }
  $outputs = @(Read-DrainOutputs $scope)
  if ($empty) { $warnings.Add("$($scope.id) 仅包含事件控制器，没有设备或出口，不计入产量。") }
  elseif (!$outputs.Count) { $warnings.Add("$($scope.id) 所选范围没有 Drain 出口，无法给出独立产量。") }
  $result = [ordered]@{frameId=$scope.id;seconds=$time;outputs=$outputs}
+ if ($request.acceptsSmtReport -eq $true -and !$interrupted -and $scope.path -ceq '.模型.SMT_Orders' -and
+     ($scope.nodes | Where-Object { $_.t -eq 'DataTable' -and $_.name -ceq '产能瓶颈分析' })) {
+  $result.smtLines = @(Read-SmtReport $scope)
+  if ($completed -gt 0) {
+   if ($result.smtLines.products | Where-Object { $_.good -ne $_.planned }) {throw 'INCOMPLETE'}
+   $result.completedAt=[math]::Min([double]$completed,[double]$time)
+  }
+ }
  # A deliberate stop does not have a complete playback timeline.
  if ($interrupted -and $time -lt $request.seconds) {return $result}
  if ($recorder) {
   try {
-   $samples = Read-MaterialReplay $recorder
+   $samples = Read-MaterialReplay $recorder $time
    if ($samples) {
     # Reserve the rest of the 16 MiB response for outlets and warnings.
     $bytes = [Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $samples -Depth 5 -Compress))
@@ -264,7 +286,7 @@ function Invoke-Controller($scope) {
  }
  if ($observer) {
   try {
-   $values = Read-Dynamics $observer
+   $values = Read-Dynamics $observer $time
    if ($values) {
     $bytes = [Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $values -Depth 6 -Compress))
     if ($bytes -gt $sampleBudget.bytes) { throw 'LIMIT' }

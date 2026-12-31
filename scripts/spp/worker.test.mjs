@@ -5,6 +5,29 @@ import { access, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { settings, addPlantPreviews, mergeFrames, runJob, simulationRequest, attachReplay, cleanupJob } from './worker.mjs';
 
+test('two-line workshop maps each product cell only to its own line',()=>{
+  const frames=[{id:'f1',path:'.模型.SMT_Orders',controller:true,objects:[]},
+    ...[1,2].map(n=>({id:'f'+(n+1),name:'line'+n,parentId:'f1',objects:[{id:'n7',type:'Drain',name:'下板机'}]}))];
+  const cell={frameId:'f3',objectId:'n7',key:'SmtA20',value:9};
+  const run=(...changes)=>simulationRequest({frames,seconds:3600,frameId:'f1',changes});
+  assert.equal(simulationRequest({frames,seconds:3600,frameId:'f1',changes:[cell],acceptsSmtReport:true}).acceptsSmtReport,true);
+  assert.equal(run(cell).acceptsSmtReport,undefined);
+  assert.deepEqual(run(cell).schedule,[{line:2,product:20,quantity:9}]);
+  assert.throws(()=>run(cell,cell));
+  const target={frameId:'f1',objectId:'n4',key:'SmtTarget',value:1};
+  assert.throws(()=>run(cell,target));
+  frames[0].objects.push({id:'n4',type:'DataTable',name:'执行模式'});
+  assert.equal(run(cell).smtTarget,undefined);
+  assert.equal(run(cell,target).smtTarget,true);
+  assert.deepEqual(run(cell,target).changes,[]);
+  assert.throws(()=>run(target));
+  assert.throws(()=>run(cell,target,target));
+  assert.equal(run(cell,{...target,value:2}).untilComplete,true);
+  assert.throws(()=>run(cell,{...target,value:3}));
+  for(const change of [{key:'SmtA21'},{value:0},{value:1.1},{objectId:'n9'}])
+    assert.throws(()=>run({...cell,...change}));
+});
+
 const job = { id: 'example', lease: 'owner', bytes: 512 };
 const info = [
   { id: 'f1', name: '装配', path: '.Layouts.Assembly', objects: [{ id: 'n1', type: 'Station' }] },

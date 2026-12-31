@@ -336,7 +336,29 @@ export function simulationRequest(job) {
     if(phase!==2)reject();
     flow={frameId:id,objectId,outletId,value,steps:legacy};
   }
-  const checked=changes.filter(c=>c.key!=='BehaviorFlow'&&c.key!=='BehaviorProgram').map(({frameId:id,objectId,key,value})=>{
+  const schedule=[];
+  let smtTarget=false,untilComplete=false;
+  for(const {frameId:id,objectId,key,value} of changes){
+    if(key==='SmtTarget'){
+      if(smtTarget||id!==frameId||![1,2].includes(value)||!byId.get(id)?.objects.some(o=>
+        o.id===objectId&&o.type==='DataTable'&&o.name==='执行模式'))reject();
+      smtTarget=true;
+      untilComplete=value===2;
+      edits.add([id,objectId,key].join('/'));
+      continue;
+    }
+    if(!/^SmtA(?:[1-9]|1[0-9]|20)$/.test(key))continue;
+    const line=byId.get(id), identity=[id,objectId,key].join('/');
+    if(!eligible.has(id)||line.parentId!==frameId||byId.get(frameId)?.path!=='.模型.SMT_Orders'||
+       !/^line[12]$/.test(line.name)||edits.has(identity)||
+       !line.objects.some(o=>o.id===objectId&&o.type==='Drain'&&o.name==='下板机')||
+       !Number.isInteger(value)||value<1||value>1e6)reject();
+    edits.add(identity);
+    schedule.push({line:Number(line.name.at(-1)),product:Number(key.slice(4)),quantity:value});
+  }
+  if(smtTarget&&!schedule.length)reject();
+  if(schedule.length&&(program||flow||changes.some(c=>c.key==='Number')))reject();
+  const checked=changes.filter(c=>!edits.has([c.frameId,c.objectId,c.key].join('/'))&&c.key!=='BehaviorFlow'&&c.key!=='BehaviorProgram').map(({frameId:id,objectId,key,value})=>{
     const identity=[id,objectId,key].join('/');
     if(!eligible.has(id)||!/^n[1-9][0-9]{0,8}$/.test(objectId)||
        !attributes.has(key)||edits.has(identity)||!Number.isFinite(value)||value>1e6)reject();
@@ -352,7 +374,10 @@ export function simulationRequest(job) {
     edits.add(identity);
     return {frameId:id,objectId,key,value};
   });
-  return {frameId,seconds,changes:checked,frames,...(flow?{flow}:{}),...(program?{program}:{}),
+  return {frameId,seconds,changes:checked,frames,...(schedule.length?{schedule}:{}),...(smtTarget?{smtTarget}:{}),...(flow?{flow}:{}),...(program?{program}:{}),
+    ...(untilComplete?{untilComplete}:{}),
+    ...(schedule.length && job.acceptsSmtCompletion===true ? {trackCompletion:true} : {}),
+    ...(job.acceptsSmtReport===true ? {acceptsSmtReport:true} : {}),
     ...(job.acceptsReplay===true ? {acceptsReplay:true} : {}),
     ...(job.acceptsDynamics===true ? {acceptsDynamics:true} : {}),
     ...(job.live===true ? {live:true} : {})};

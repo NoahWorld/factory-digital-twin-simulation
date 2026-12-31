@@ -179,12 +179,12 @@ end
  return @{step=$step; sites=$sites; data="$f.$data"; last="$f.$last"; tick="$f.$tick"; size="$f.$size"}
 }
 
-function Read-Dynamics($recorder) {
- $duration = [int]$request.seconds
+function Read-Dynamics($recorder,$elapsed=$request.seconds) {
+ $duration = [int][Math]::Floor([double]$elapsed)
  $last = Get-PlantValue $recorder.last
  if ($null -eq $last -or $last -lt 0 -or $last+$recorder.step -lt $duration -or (Get-PlantValue $recorder.size) -lt 0) { throw 'DYNAMIC_INCOMPLETE' }
  # Read final counters after end-of-run events without scheduling another event.
- $null = $plant.ExecuteSimTalk("$($recorder.tick)($duration)")
+ if ($duration -eq $request.seconds) { $null = $plant.ExecuteSimTalk("$($recorder.tick)($duration)") }
  $rows = @(Read-ReplayRows $recorder.data)
  if (!$rows.Count) { return }
  return @{step=$recorder.step; sites=@($recorder.sites | ForEach-Object { $_.site });rows=$rows}

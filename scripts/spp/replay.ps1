@@ -43,7 +43,7 @@ var f:object := $f
 f.createAttr("$tick","method")
 f.createAttr("$src","string")
 f.createAttr("$size","integer")
-f.createAttr("$done","boolean")
+f.createAttr("$done","integer")
 f.createAttr("$data","table")
 f.createAttr("$refs","table")
 f.$data.setDataType(1,"string")
@@ -140,10 +140,9 @@ if line /= ""
  f.$data[1,f.$data.yDim+1] := to_str(t,line)
 end
 $appendPose
+f.$done := t+$step
 if t+$step < $duration
  self.executeIn($step,t+$step)
-else
- f.$done := true
 end
 "@
  $null = $plant.SetValue("$f.$src",$code)
@@ -171,8 +170,8 @@ function Read-ReplayRows([string]$data) {
  return $rows.ToArray()
 }
 
-function Read-MaterialReplay($recorder) {
- if ((Get-PlantValue $recorder.done) -ne $true) { throw 'REPLAY_INCOMPLETE' }
+function Read-MaterialReplay($recorder,$elapsed=$request.seconds) {
+ if ((Get-PlantValue $recorder.done)+0.001 -lt $elapsed) { throw 'REPLAY_INCOMPLETE' }
  $rows = @(Read-ReplayRows $recorder.data)
  if (!$rows.Count) { return }
  $result = @{ step=$recorder.step; sites=@($recorder.sites | ForEach-Object { @{frameId=$_.frameId;objectId=$_.objectId} }); rows=$rows }
